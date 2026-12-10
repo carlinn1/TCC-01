@@ -222,7 +222,8 @@ def main() -> None:
 
     forbidden_phrases = [
         ("extensão metodológica proposta", "DEC-3 proibe a expressao 'extensao metodologica proposta'"),
-        ("Sombra Digital", "Padronizacao exige 'Gêmeo Digital' no lugar de 'Sombra Digital'"),
+        ("Sombra Digital de Processo", "PK-06 exige padronizacao para 'Gêmeo Digital de Processo'"),
+        ("Sombra Digital Governada", "TXT-01 exige padronizacao para 'Gêmeo Digital Governado'"),
         ("assinada com HMAC pela chave privada", "DEC-7/SEG-01 proibe chamar segredo simetrico HMAC de 'chave privada'"),
         ("Prof. Dr. Sérgio", "Usuario solicitou remover nomes/data nao confirmados da folha de aprovacao"),
         ("27 de novembro de 2026", "Usuario solicitou remover data fixa da folha de aprovacao"),
