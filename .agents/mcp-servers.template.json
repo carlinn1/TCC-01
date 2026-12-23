@@ -1,0 +1,16 @@
+{
+  "_comment": "Template de configuração MCP do Aegis Harness com versões semver fixadas contra Rug Pulls (OWASP ASI04).",
+  "mcpServers": {
+    "chrome-devtools-mcp": {
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@0.21.0"]
+    },
+    "brave-search": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-brave-search@0.6.2"],
+      "env": {
+        "BRAVE_API_KEY": "${BRAVE_API_KEY}"
+      }
+    }
+  }
+}

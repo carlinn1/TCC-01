@@ -1,0 +1,53 @@
+name: "Aegis Harness — Mini-Auditoria Determinística & Governança"
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - feat/*
+  pull_request:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  audit-verify:
+    name: "Auditoria Determinística (Aegis Harness)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: "Checkout do Repositório"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: "Configurar Node.js 22"
+        uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
+        with:
+          node-version: 22
+
+      - name: "Configurar Python 3.12 (projetos Python/políglotas)"
+        if: hashFiles('**/pyproject.toml', '**/requirements.txt') != ''
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: '3.12'
+
+      - name: "Instalar Dependências (se houver package.json)"
+        run: |
+          if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then npm install; fi
+
+      - name: "Executar Esteira Determinística Aegis (audit-verify)"
+        run: |
+          if [ -f .agents/scripts/audit-verify.mjs ]; then
+            node .agents/scripts/audit-verify.mjs
+          elif [ -f .agent/scripts/audit-verify.mjs ]; then
+            node .agent/scripts/audit-verify.mjs
+          elif [ -f scripts/audit-verify.mjs ]; then
+            node scripts/audit-verify.mjs
+          else
+            echo "Erro fail-closed: audit-verify.mjs não encontrado em .agents/scripts/, .agent/scripts/ ou scripts/." >&2
+            exit 1
+          fi

@@ -37,3 +37,4 @@ venv/
 # OS and editor metadata
 .DS_Store
 Thumbs.db
+scratch/

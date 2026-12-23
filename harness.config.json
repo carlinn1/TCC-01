@@ -1,0 +1,43 @@
+{
+  "harness": "aegis-harness",
+  "version": "2.4.0",
+  "enforcement": "enforce",
+  "cleanCodeProfile": "general",
+  "agentHost": "all",
+  "language": "polyglot",
+  "stackSummary": "POLYGLOT",
+  "orchestration": {
+    "contextLimitTokens": 80000,
+    "flashContextLimitTokens": 100000,
+    "subagentModelStrategy": "tiered"
+  },
+  "modules": {
+    "finops": false,
+    "uiDesign": true,
+    "mutation": false,
+    "livingDocs": false
+  },
+  "testDomains": [
+    "tests/core/",
+    "tests/api/",
+    "tests/storage/",
+    "tests/governance/"
+  ],
+  "blastRadius": {
+    "securityPatterns": []
+  },
+  "gates": [
+    {
+      "name": "Lockfile Sync Check",
+      "command": "node .agents/scripts/check-lockfile-sync.mjs"
+    },
+    {
+      "name": "Test Naming Governance",
+      "command": "node .agents/scripts/check-test-naming-governance.mjs"
+    },
+    {
+      "name": "Clean Code 22 Rules Scan",
+      "command": "node .agents/scripts/scan-clean-code.mjs --changed --enforce-zero-rules"
+    }
+  ]
+}
