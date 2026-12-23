@@ -1,0 +1,71 @@
+package llm
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestGeminiClientUsesHeaderNotURL(t *testing.T) {
+	var seenHeader, seenQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenHeader = r.Header.Get("x-goog-api-key")
+		seenQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"action_type\":\"GENERATE_STATUS_SUMMARY\"}"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewGeminiClient(HTTPConfig{BaseURL: srv.URL, APIKey: "gem-secret-key", Model: "gemini-2.5-flash"})
+	if err != nil {
+		t.Fatalf("NewGeminiClient failed: %v", err)
+	}
+	out, err := client.GenerateJSON(context.Background(), "sys", "usr")
+	if err != nil {
+		t.Fatalf("GenerateJSON failed: %v", err)
+	}
+	if seenHeader != "gem-secret-key" || strings.Contains(seenQuery, "key=") {
+		t.Fatalf("GF-06 violation: key must be in header only (hdr=%q query=%q)", seenHeader, seenQuery)
+	}
+	if !strings.Contains(out, "GENERATE_STATUS_SUMMARY") {
+		t.Fatalf("unexpected gemini output: %s", out)
+	}
+}
+
+func TestOpenAICompatClientLlama3(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"action_type\":\"CREATE_DRAFT_RISK\"}"}}]}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewOpenAICompatClient(HTTPConfig{BaseURL: srv.URL, Model: "llama3"})
+	if err != nil {
+		t.Fatalf("NewOpenAICompatClient failed: %v", err)
+	}
+	out, err := client.GenerateJSON(context.Background(), "sys", "usr")
+	if err != nil || !strings.Contains(out, "CREATE_DRAFT_RISK") {
+		t.Fatalf("unexpected llama3 output: err=%v out=%s", err, out)
+	}
+}
+
+func TestRateLimiterSixPerMinuteDeterministic(t *testing.T) {
+	now := time.Date(2027, 5, 1, 10, 0, 0, 0, time.UTC)
+	rl := NewRateLimiter(6, func() time.Time { return now })
+
+	for i := 0; i < 6; i++ {
+		if !rl.Allow("proj-1") {
+			t.Fatalf("call %d should be allowed", i+1)
+		}
+	}
+	if rl.Allow("proj-1") {
+		t.Fatal("7th call in same minute must be blocked (RNF07)")
+	}
+	now = now.Add(61 * time.Second)
+	if !rl.Allow("proj-1") {
+		t.Fatal("call after 60s window must be allowed")
+	}
+}
