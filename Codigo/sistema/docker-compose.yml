@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: gdg-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-gdg_tcc2}
+      POSTGRES_USER: ${POSTGRES_MIGRATION_USER:-gdg_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_MIGRATION_PASSWORD:?set POSTGRES_MIGRATION_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    networks:
+      - core-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_MIGRATION_USER:-gdg_admin} -d ${POSTGRES_DB:-gdg_tcc2}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  llm-egress-proxy:
+    image: alpine/socat:1.8.0.1
+    container_name: gdg-llm-egress-proxy
+    command: ["TCP-LISTEN:8443,fork,reuseaddr", "TCP:${LLM_UPSTREAM_HOST:-generativelanguage.googleapis.com}:${LLM_UPSTREAM_PORT:-443}"]
+    networks:
+      - ai-isolated-net
+      - egress-net
+
+networks:
+  core-net:
+    driver: bridge
+    internal: true
+  ai-isolated-net:
+    driver: bridge
+    internal: true
+  egress-net:
+    driver: bridge
+
+volumes:
+  pgdata:
