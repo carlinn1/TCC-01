@@ -1,0 +1,181 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"sync"
+
+	"github.com/carlinn1/tcc-sistema/internal/auth"
+	"github.com/carlinn1/tcc-sistema/internal/domain"
+)
+
+const (
+	MaxRequestBodyBytes = 1 << 20
+	MaxPageLimit        = 100
+	DefaultPageLimit    = 20
+)
+
+// Store is an in-memory/repository contract for Core PM Service CRUD (RF01, RF02).
+type Store struct {
+	mu       sync.RWMutex
+	projects map[string]domain.Project
+	tasks    map[string][]domain.Task
+	deps     map[string][]domain.Dependency
+}
+
+// NewStore initializes a thread-safe store.
+func NewStore() *Store {
+	return &Store{
+		projects: make(map[string]domain.Project),
+		tasks:    make(map[string][]domain.Task),
+		deps:     make(map[string][]domain.Dependency),
+	}
+}
+
+// Server exposes Core PM Service HTTP routes with JWT/RBAC and pagination (RF01, RF02, RNF01).
+type Server struct {
+	store    *Store
+	verifier *auth.Verifier
+	mux      *http.ServeMux
+}
+
+// NewServer wires all REST routes and RBAC guards.
+func NewServer(store *Store, verifier *auth.Verifier) *Server {
+	s := &Server{store: store, verifier: verifier, mux: http.NewServeMux()}
+	anyRole := verifier.RequireRoles(auth.RoleManager, auth.RoleDeveloper, auth.RoleAuditor)
+	mgrOnly := verifier.RequireRoles(auth.RoleManager)
+
+	s.mux.Handle("POST /api/v1/projects", mgrOnly(http.HandlerFunc(s.handleCreateProject)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleListTasks)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleCreateTask)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/dependencies", mgrOnly(http.HandlerFunc(s.handleAddDependency)))
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
+	var p domain.Project
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if p.CRev == 0 {
+		p.CRev = domain.DefaultCRev
+	}
+	if p.Lambda == 0 {
+		p.Lambda = domain.DefaultLambda
+	}
+	if err := domain.ValidateProject(p); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	p.StateVersion = 1
+	p.BaselineVersion = 1
+	s.store.mu.Lock()
+	s.store.projects[p.ID] = p
+	s.store.mu.Unlock()
+	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
+	var t domain.Task
+	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	// GF-03: enforce project_id from route to prevent cross-project IDOR
+	if t.ProjectID != "" && t.ProjectID != projectID {
+		http.Error(w, "cross-project task forbidden", http.StatusBadRequest)
+		return
+	}
+	t.ProjectID = projectID
+	t.TitleSanitized = domain.TruncateCodepoints(t.TitleSanitized, domain.MaxTitleCodepoints)
+	if err := domain.ValidateTask(t); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.store.mu.Lock()
+	s.store.tasks[projectID] = append(s.store.tasks[projectID], t)
+	s.store.mu.Unlock()
+	writeJSON(w, http.StatusCreated, t)
+}
+
+func (s *Server) handleAddDependency(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
+	var dep domain.Dependency
+	if err := json.NewDecoder(r.Body).Decode(&dep); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if dep.ProjectID != "" && dep.ProjectID != projectID {
+		http.Error(w, "cross-project dependency forbidden", http.StatusBadRequest)
+		return
+	}
+	dep.ProjectID = projectID
+
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	candidate := append(append([]domain.Dependency(nil), s.store.deps[projectID]...), dep)
+	if err := domain.ValidateDAG(projectID, s.store.tasks[projectID], candidate); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.store.deps[projectID] = candidate
+	writeJSON(w, http.StatusCreated, dep)
+}
+
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	limit, offset, ok := parsePagination(r)
+	if !ok {
+		http.Error(w, "invalid pagination parameters", http.StatusBadRequest)
+		return
+	}
+	s.store.mu.RLock()
+	all := s.store.tasks[projectID]
+	s.store.mu.RUnlock()
+
+	if offset >= len(all) {
+		writeJSON(w, http.StatusOK, []domain.Task{})
+		return
+	}
+	end := offset + limit
+	if end > len(all) {
+		end = len(all)
+	}
+	writeJSON(w, http.StatusOK, all[offset:end])
+}
+
+func parsePagination(r *http.Request) (int, int, bool) {
+	limit := DefaultPageLimit
+	offset := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 || v > MaxPageLimit {
+			return 0, 0, false
+		}
+		limit = v
+	}
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			return 0, 0, false
+		}
+		offset = v
+	}
+	return limit, offset, true
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
