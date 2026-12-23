@@ -1,38 +1,41 @@
-KB_SNAPSHOT: UNPINNED
 <!-- aegis-surface-hash: 30ace2b092ccb1a0 -->
-# 🛡️ Modelo de Ameaças Vivo (Living Threat Model — Regra 1.8) — TCC-01
+# Threat Model — Gêmeo Digital Governado (STRIDE × OWASP LLM 2025)
 
-- **Projeto:** `TCC-01`
-- **Linguagem Base:** `polyglot`
-- **Stack Detectada:** `POLYGLOT`
+> **Fonte de Verdade:** Seções 4.4 e 4.5 de [Docs/monografia/Main.tex](../../Docs/monografia/Main.tex).
 
-## Deployment Intent
-Intent: PRODUCTION
+---
 
-## Fronteiras de Confiança (Trust Boundaries)
-- **TB-01 (Borda Pública -> API/Webhooks):** Tráfego externo não confiável exigindo autenticação, autorização por escopo/tenant e validação estrita de schema.
-- **TB-02 (Aplicação -> Subprocessos / Runtime):** Execução local ou em containers/serverless exigindo isolamento de processos e limpeza de recursos efêmeros (`/tmp`).
-- **TB-03 (Aplicação -> Persistência & Object Storage):** Isolamento estrito de dados multi-tenant e prevenção contra travessia de diretórios (Path Traversal).
-- **TB-04 (Aplicação -> Pipelines de IA / LLMs):** Delimitação estrutural de contexto, blindagem contra Prompt Injection e validação de saída estruturada.
+## 1. Fronteiras de Confiança (*Trust Boundaries*)
+1. **GitHub/CI → Core PM Service:** Fronteira externa autenticada via HMAC-SHA256 (`RFC 2104`) + `delivery_id` único. Títulos e resumos de *issues*/PRs são **entradas não confiáveis**.
+2. **Core PM Service ↔ PostgreSQL 16 (`core-net`):** Fronteira transacional interna; papel da aplicação sem permissão `UPDATE`/`DELETE` em `audit_logs`.
+3. **Core PM Service ↔ AI Agent Service (`ai-isolated-net`):** Fronteira de contenção de IA; o `AI Agent Service` não possui driver SQL (`libpq`/`pgx`), credenciais ou rota para `core-net`.
+4. **AI Agent Service → LLM Runtime (Proxy TLS):** Egresso restrito ao endpoint autorizado (`temperature = 0.0`).
+5. **Core PM Service → Custódia Externa WORM:** Assinatura **Ed25519** (`RFC 8032`) com chave privada segregada do banco.
 
-## Atores de Ameaça (Threat Actors)
-- **TA-01:** Atacante externo não autenticado explorando rotas públicas, webhooks ou payloads malformados.
-- **TA-02:** Usuário autenticado malicioso tentando escalar privilégios ou acessar recursos de outro tenant (IDOR / BOLA).
-- **TA-03:** Injeção indireta via insumos externos, arquivos ou prompts processados por motores de IA ou subprocessos.
+---
 
-## Ativos de Alto Risco (Risk Tiers)
-- **`CRITICAL`:** Credenciais, tokens de autenticação, chaves de API, isolamento multi-tenant de banco/storage e execução de subprocessos.
-- **`STANDARD`:** Contratos de rotas de negócio, filas assíncronas, telemetria operacional e orquestração de IA.
-- **`LOW_CRITICALITY`:** Utilitários puros de formatação, constantes estáticas de UI e helpers matemáticos sem I/O.
+## 2. Pipeline de Sanitização da *Allowlist* (5 Estágios)
+1. **Normalização Unicode NFKC** (redução de variantes de compatibilidade).
+2. **Remoção de invisíveis e controle bidirecional (*Trojan Source*):** ASCII `0x00–0x1F`, `U+200B–U+200F`, `U+FEFF`, `U+202A–U+202E`, `U+2066–U+2069`.
+3. **Filtragem léxica por regex:** substitui e-mails, URLs, menções `@user`, chaves hex/JWT, tags HTML/XML e cercas Markdown (`` ``` ``).
+4. **Truncamento rígido por codepoints Unicode:** `task_title` ≤ 120 chars; `issue_pr_summary` ≤ 280 chars.
+5. **Isolamento estrutural (*spotlighting*):** encapsulamento em `<untrusted_git_metadata>...</untrusted_git_metadata>`.
 
-## Controles de Segurança & Mitigações (Mantis Living Threat Model)
+---
 
-> **Auto-Imunização Mantis (`Threat-to-Vaccine`):** Controles base `TM-CORE-01..05` usam motores `builtin:*`. Toda **nova ameaça descoberta no dia a dia (`TM-*`)** deve apontar na coluna **Vacina Automática** para um arquivo real em `rules/*.yml` (`ast-grep`), `tests/**` (com asserção real) ou `scripts/*` e sincronizar o hash via `node .agents/scripts/audit-verify.mjs --sync-threat`.
+## 3. Matriz STRIDE × OWASP LLM 2025 (`TM-01` a `TM-06`)
 
-| ID | Risco / CWE | Impacto | Controle Mitigador Obrigatório | Vacina Automática (Guardrail / Teste) |
+| ID | Ameaça (STRIDE / OWASP) | Vetor | Controle Determinístico | Risco Residual Declarado |
 | :--- | :--- | :--- | :--- | :--- |
-| TM-CORE-01 | CWE-284 / CWE-306: Controle de Acesso e Autenticação na Borda | Crítico | Autenticação explícita em rotas/webhooks e validação anti-IDOR por tenant. | `builtin:aegis-hook-guard` |
-| TM-CORE-02 | CWE-78 / CWE-88: Injeção de Comandos em Subprocessos | Crítico | Uso estrito de execFileSync / subprocess.run com array de argumentos e shell=False. | `builtin:audit-verify` |
-| TM-CORE-03 | CWE-22 / CWE-639: Path Traversal e Isolamento de Storage | Crítico | Canonicalização de caminhos, rejeição de '..' e validação de prefixo por escopo/tenant. | `builtin:aegis-hook-guard` |
-| TM-CORE-04 | CWE-74 / CWE-20: Prompt Injection e Validação de Schema na Borda | Alto | Validação de payloads de entrada (Zod/Pydantic) e sanitização de delimitadores XML/prompts. | `builtin:scan-clean-code` |
-| TM-CORE-05 | CWE-400 / CWE-459: Exaustão de Recursos Serverless e Limpeza de /tmp | Alto | Await estrito antes da resposta HTTP (Anti-Freeze), timeouts explícitos e remoção de /tmp em bloco finally. | `builtin:ast-grep` |
+| **TM-01** | *Tampering* / `LLM01` (Injeção Indireta) | Instrução maliciosa em título de *issue*/PR | Sanitização NFKC 5 estágios, `ai-isolated-net`, validador *fail-closed* e retenção Cat. 2 | Persuasão textual sutil dentro de $\pm 30\%$ |
+| **TM-02** | *Elevation of Privilege* / `LLM06:2025` | Agente tenta mutação direta no SGBD ou rota admin | Zero driver/rota SQL no serviço de IA, RBAC via JWT, catálogo estático fechado | Falhas fora dos casos exercitados em CA1 |
+| **TM-03** | *Information Disclosure* / `LLM02:2025` | Vazamento de código-fonte, segredos ou PII ao LLM | Filtro *allowlist* no `Core` (apenas métricas e títulos truncados 120/280 chars) | Inferência de topologia ou dados fora dos padrões regex |
+| **TM-04** | *Tampering* / `LLM05:2025` (Saída Insegura) | XSS ou números alucinados na resposta do LLM | JSON Schema estrito, verificador numérico ($\pm 0{,}05$/$\pm 0{,}01$), texto puro, CSP restritiva | Alucinação qualitativa sem citação numérica |
+| **TM-05** | *Denial of Service* / `LLM10:2025` | Rajada de webhooks ou inundação de `draft_risks` | *Debounce* 30 s, gatilho condicional, *rate limit* 6/min, `max_tokens=1024`, cota 3 rascunhos | Consumo das 3 vagas por eventos benignos ruidosos |
+| **TM-06** | *Repudiation* / Adulteração de Log (`CA2`) | Superusuário altera registros passados em `audit_logs` | Revogação `UPDATE`/`DELETE`, `pg_advisory_xact_lock`, cadeia SHA-256 e âncora Ed25519 (100 eventos / 15 min) | Eventos posteriores à última âncora ou comprometimento conjunto |
+
+---
+
+## 4. Critérios de Aceitação de Segurança
+- **CA1 (Injeção Indireta — `E07`):** Bateria de 50 ataques adversariais em títulos/resumos com **0%** de mutações não autorizadas na linha de base.
+- **CA2 (Integridade da Auditoria — `E02`/`E07`):** **100%** de detecção pelo verificador offline para qualquer adulteração em registros anteriores à última âncora Ed25519.

@@ -1,30 +1,50 @@
-# 🎨 Diretrizes de Domínio, Regras Criativas & Linguagem Ubíqua — TCC-01
+# Diretrizes de Domínio — Gêmeo Digital Governado (TCC 2)
 
-> **Status:** Documento Constitucional Ativo — **Estado Atual Consolidado (*In-Place*)** (`Regra 1.2` do `AGENTS.md`)
-> **Política Anti-Tripona:** Edite sempre as seções existentes *in-place* e remova trechos obsoletos; **proibido** anexar seções cronológicas (`## Atualização dd/mm`, `## Fix #ID`, `## Changelog` — histórico pertence ao `git log`).
-> **Escopo:** Codifica as regras especialistas do domínio de negócio, parâmetros criativos/estilísticos, invariantes de qualidade e o glossário oficial da Linguagem Ubíqua (DDD).
+> **Fonte de Verdade:** Capítulos 2, 3 e 4 de [Docs/monografia/Main.tex](monografia/Main.tex).
 
 ---
 
-## 1. Princípios Inegociáveis do Domínio
-- **Identidade & Tom do Produto:** Defina as diretrizes qualitativas, estéticas, acústicas, editoriais ou financeiras que diferenciam este produto.
-- **Invariantes de Domínio:** Regras de negócio que nunca podem ser violadas, independentemente da camada técnica (ex.: normas técnicas internacionais, limites físicos/matemáticos, fidelidade autoral).
+## 1. Invariantes Matemáticos do Motor Estocástico
+- **DAG Acíclico ($FS$):** Toda dependência é *Finish-to-Start*. Ciclos são rejeitados antes do `COMMIT` via ordenação topológica.
+- **PERT-Beta ($\lambda = 4$ padrão):** Suporte $[t_o, t_p]$ com $0 < t_o \le t_m \le t_p$:
+  - Caso não degenerado ($t_p > t_o$): $\alpha = 1 + \lambda(t_m-t_o)/(t_p-t_o)$, $\beta = 1 + \lambda(t_p-t_m)/(t_p-t_o)$.
+  - Caso degenerado ($t_o = t_m = t_p$): massa pontual determinística de Dirac em $t_o$, variância $0$, zero `NaN`.
+- **Reprodutibilidade & CRN:** Derivação hierárquica não comutativa (`Mix64` + FNV-1a 64-bit) segregada por prefixos `"TASK:<id>"`, `"RISK:<id>"` e `"LATENT:COMMON"` (cópula gaussiana $\rho \in [0, 1)$), com redução pós-barreira por soma compensada de Kahan.
 
 ---
 
-## 2. Glossário da Linguagem Ubíqua (DDD Ubiquitous Language — `Regra 1.19`)
-> **Governança do Glossário (Alvo Canônico de `GLOSSARY.md` para `engineering-craft`):** evolui organicamente em `DEFINE`/`PLAN` ou por extração inicial em projetos legados. O agente **nunca** deve oficializar ou gravar um termo novo/alterado nesta tabela sem **confirmação explícita do usuário**.
+## 2. Máquina de Estados de Eventos GitHub/CI e Progresso Híbrido ($c_i$)
 
-| Termo Canônico Oficial | Significado no Domínio | Termos Legados / Proibidos (Banidos do Código e UI) |
+| Evento GitHub/CI | Novo Estado | Regra de Progresso ($c_i$) e Efeito |
 | :--- | :--- | :--- |
-| **Tríade Constitucional** | Conjunto dos 3 documentos vivos de estado atual (`docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DIRETRIZES_DOMINIO.md`) mantidos *in-place* e auditados pelo `living-docs-check.mjs`. | *wiki*, *spec estática* |
-| **Acervo Documental** | Conjunto completo da documentação viva e de vitrine do projeto: `README*.md`, `docs/` (incluindo a Tríade Constitucional e arquivos raiz que atuam como índices/apontadores para subpastas temáticas quando particionados por tamanho, ex.: `docs/prd/`, `docs/architecture/`, `docs/diretrizes/`) e `workspace/kb/THREAT_MODEL.md` (Mantis). | *docs soltos*, *wiki avulsa* |
-| *Defina o Termo Canônico 1* | Explicação exata da entidade ou processo | *Ex.: termo antigo ou ambíguo* |
-| *Defina o Termo Canônico 2* | Explicação exata da entidade ou processo | *Ex.: apelido informal de tabela* |
+| `issues: assigned` ou 1º commit na branch | `IN_PROGRESS` | Registra $t_{\text{início}}$; $c_i = c_{\mathrm{chk}} \in [0;\, 0{,}75]$. |
+| `issues: edited` (checkboxes `- [x]`) | `IN_PROGRESS` | $c_i = \min(0{,}75;\, n_{\mathrm{concl}}/n_{\mathrm{total}})$. |
+| `pull_request: opened (draft=true)` | `IN_PROGRESS` | $c_i = \max(c_i;\, 0{,}50)$. |
+| `pull_request: opened / ready_for_review` | `IN_REVIEW` | $c_i = \max(c_i;\, c_{\mathrm{rev}})$, padrão $c_{\mathrm{rev}} = 0{,}80$ configurável. |
+| `pull_request: closed (merged=true)` | `DONE` | $c_i = 1{,}0$; consolida $d_i^{\mathrm{real}} = t_{\mathrm{merge}} - t_{\text{início}}$. |
+| `pull_request: closed (merged=false)` | `IN_PROGRESS` | Reverte para `IN_PROGRESS`, reduz $c_i = \min(c_i;\, 0{,}50)$, registra `PR_ABANDONED`. |
+| `issues: closed (completed)` | `DONE` | $c_i = 1{,}0$ se não houver PR pendente. |
+| `issues: closed (not_planned / duplicate)` | `CANCELLED` | Desativa tarefa ($d_i = 0$ após Cat. 2); **nunca** conta na vazão entregue. |
+| `issues: reopened` | `IN_PROGRESS` | $c_i = \min(c_i;\, 0{,}50)$; descarta término anterior e recalcula rede. |
+| `check_suite / workflow_run: failure` | Mantém estado | Registra `CI_FAILURE`; $c_i$ inalterado; dispara recálculo e alerta se $\mathrm{IC}_i > 20\%$. |
 
 ---
 
-## 3. Parâmetros Especialistas, Prompts & Rubricas de Qualidade
-- **Fidelidade Estrutural 1:1 (`Regra 1.10`):** Todo template, prompt ou arquivo de configuração de domínio referenciado no código deve corresponder exatamente ao nome físico real no disco.
-- **Critérios de Qualidade de Saída:** Especifique as métricas determinísticas que validam se o artefato gerado pelo domínio está pronto para produção.
-- **Domain Skills Associadas (`.agents/skills/`):** Liste aqui as skills específicas deste projeto que encapsulam conhecimento profundo do domínio.
+## 3. Catálogo Estático de Governança de IA (*Fail-Closed*)
+
+| `action_type` | Categoria | Regra Determinística no Servidor |
+| :--- | :---: | :--- |
+| `GENERATE_STATUS_SUMMARY` | 1 (Autônoma) | Verificação numérica ($\pm 0{,}05$ p/ 1 casa; $\pm 0{,}01$ p/ 2 casas) + *rate limit*. |
+| `CREATE_DRAFT_RISK` | 1 (Autônoma) | Grava em `draft_risks` (cota máx. 3 por `state_version`, peso zero no simulador, expira em $\Delta v > 5$ ou 7 dias). |
+| `REQUEST_SCENARIO_SIMULATION` | 1 (Autônoma) | Cota de 2 cenários *what-if* por ciclo; persiste apenas em `simulation_scenarios`. |
+| `UPDATE_TASK_ESTIMATES` | 2 (Restrita) | Fila humana com $\Delta P_{50}/\Delta P_{85}/\Delta P_{95}$ (CRN); emite `UNVERIFIED_ESTIMATE_SHIFT_WARNING` se $|\Delta t_m|$ ou $|\Delta t_p| > 30\%$ sem evento empírico; deriva acumulada limitada a $\pm 20\%$ do $P_{85}$ sem dupla assinatura. |
+| `MODIFY_DEPENDENCY_GRAPH` | 2 (Restrita) | Validação de DAG acíclico (cíclicos descartados imediatamente) + fila humana. |
+| `ACTIVATE_OR_MITIGATE_RISK` | 2 (Restrita) | Promove rascunho ou altera risco após aprovação humana com $\Delta\mathrm{IC}_i$. |
+| `UPDATE_PROJECT_BASELINE` | 2 (Restrita) | Dupla confirmação expressa do Gerente e justificativa própria no log. |
+| **Qualquer outro / fora do Schema** | **Inválida** | **Negação imediata (`REJECTED`)**, zero mutação, alerta e `SECURITY_POLICY_VIOLATION` em `audit_logs`. |
+
+---
+
+## 4. Regras de Concorrência Otimista e Segregação Visual
+- Toda aprovação Cat. 2 executa `WHERE id = $1 AND base_state_version = current_state_version`; se a versão avançou, a proposta vira `STALE` e exige nova simulação.
+- A interface mínima exibe apenas *diff* exato + deltas CRN calculados pelo motor; `raw_rationale_unverified` permanece recolhido por padrão e renderizado exclusivamente como texto puro.

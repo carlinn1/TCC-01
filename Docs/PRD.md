@@ -1,38 +1,54 @@
-# 📜 Constituição do Produto (PRD) — TCC-01
+# PRD — Gêmeo Digital Governado (TCC 2)
 
-> **Status:** Documento Constitucional Ativo — **Estado Atual Consolidado (*In-Place*)** (`Regra 1.2` do `AGENTS.md`)
-> **Política Anti-Tripona:** Edite sempre as seções existentes *in-place* e remova trechos obsoletos; **proibido** anexar seções cronológicas (`## Atualização dd/mm`, `## Fix #ID`, `## Changelog` — histórico pertence ao `git log`).
-> **Escopo:** Define o propósito do produto, modelo de negócio, jornadas críticas de usuário, SLAs operacionais e travas de privacidade/segurança. Nenhuma funcionalidade deve ser implementada sem estar especificada neste documento.
-
----
-
-## 1. Visão Geral & Propósito do Produto
-- **Problema Resolvido:** Descreva de forma objetiva qual dor real este sistema resolve e por que soluções genéricas falham.
-- **Público-Alvo & Personas:** Defina os perfis de usuário primários e secundários.
-- **Proposta de Valor Central:** O diferencial inegociável da entrega.
+> **Fonte de Verdade:** Derivado integralmente de [Docs/monografia/Main.tex](monografia/Main.tex) (UnB/FCTE — Engenharia de Software).  
+> **Escopo do Código Integrado:** `Codigo/sistema/` (preservando intactos `Codigo/poc-engine/` e `Docs/monografia/` conforme `CONSTRAINTS.md` C1, C2 e C8).
 
 ---
 
-## 2. Modelo de Negócio, Cotas & Limites Operacionais
-- **Planos / Tiers de Acesso:** Como o produto é disponibilizado ou monetizado.
-- **Unidade de Consumo / Quota:** Limites de uso por usuário/tenant e regras de proteção contra abuso (*rate limiting* e *budget caps*).
-- **Métricas de Sucesso (KPIs & FinOps):** Custo unitário máximo por operação e metas de conversão/retenção.
+## 1. Visão do Produto e Problema de Negócio
+
+O **Gêmeo Digital Governado** apoia gestores de software no acompanhamento tático de cronogramas (releases, marcos contratuais e épicos multi-equipe) conectando eventos reais de engenharia (GitHub/CI) a um motor estocástico (CPM + PERT-Beta + Monte Carlo + Cópula Gaussiana + CRN) e a uma camada de IA agêntica sob contenção determinística *fail-closed* e aprovação humana explícita.
+
+- **Taxonomia de Kritzinger:** A sincronização automatizada GitHub/CI → modelo virtual corresponde a uma **Sombra Digital**. A aprovação humana altera exclusivamente a **linha de base virtual**, sem escrita automática no repositório de código.
+- **Alimentação de Estimativas:** As estimativas de três pontos $(t_o, t_m, t_p)$ são informadas por **opinião de especialista** (ou regra empírica causal em 2 níveis no *backtesting*). A IA apenas **sugere** ajustes (Categoria 2), efetivados somente após aprovação do gerente.
 
 ---
 
-## 3. Requisitos Funcionais & Jornadas Críticas (E2E)
-| ID | Funcionalidade / Jornada | Critério de Aceite Resumido (BDD) | Prioridade |
-| :--- | :--- | :--- | :---: |
-| `RF-01` | Autenticação e Isolamento de Tenant | Dado um usuário autenticado, quando acessa seus recursos, então vê apenas dados do próprio `user_id`/`tenant_id`. | P0 |
-| `RF-02` | Fluxo Principal de Domínio | Dado um input válido de domínio, quando o pipeline executa, então retorna o artefato validado dentro do SLA. | P0 |
-| `RF-03` | Exportação / Entrega de Artefato | Dado um processamento concluído, quando o usuário solicita o resultado, então recebe o arquivo íntegro. | P1 |
+## 2. Requisitos Funcionais (`RF01`–`RF12`)
+
+| ID | Requisito | Pacotes TCC2 |
+| :--- | :--- | :--- |
+| **RF01** | CRUD de projetos, membros e papéis (Gerente, Desenvolvedor, Auditor), metas (`target_days`), `c_rev` e `lambda`. | E02, E03, E11 |
+| **RF02** | CRUD de WBS, tarefas (`t_o`, `t_m`, `t_p`, `progress_c`, `status`), dependências $FS$ (validação de DAG acíclico) e riscos discretos de Bernoulli (`prob_p`, `impact_days`). | E02, E03, E11 |
+| **RF03** | Ingestão idempotente de *webhooks* GitHub/CI (`issues`, `pull_request`, `check_suite`/`workflow_run`) com validação HMAC-SHA256 e `delivery_id` único. | E02, E04 |
+| **RF04** | Atualização automática de estado e progresso híbrido ($c_i$), incremento monotônico de `state_version`, *debounce* de 30 s e marcação `is_stale` em cenários obsoletos. | E04 |
+| **RF05** | Cálculo determinístico do Caminho Crítico (CPM: $ES, EF, LS, LF, TF$) com ordenação topológica $\mathcal{O}(\lvert V\rvert+\lvert E\rvert)$. | PoC + E05 |
+| **RF06** | Simulação de Monte Carlo concorrente ($N=10.000$, PERT-Beta + Bernoulli + Cópula Gaussiana) gerando $\bar{F}$, $P_{50}$, $P_{85}$, $P_{95}$, $P(F \le \text{meta})$, $\mathrm{IC}_i$ e MCSE, via fila `FOR UPDATE SKIP LOCKED`. | PoC + E05, E06 |
+| **RF07** | Assistência por IA agêntica isolada consumindo apenas *allowlist* sanitizada para síntese de status, rascunhos de risco e propostas de replanejamento (*what-if*). | E07, E10 |
+| **RF08** | Classificação estática *fail-closed* no servidor (Cat. 1 autônoma controlada, Cat. 2 retida em fila, demais valores `REJECTED` + `SECURITY_POLICY_VIOLATION`). | E07, E10 |
+| **RF09** | Fila de aprovação humana para Cat. 2 com recálculo prévio via Números Aleatórios Comuns (CRN) exibindo $\Delta P_{50}$, $\Delta P_{85}$, $\Delta P_{95}$ e $\Delta\mathrm{IC}_i$, concorrência otimista (`STALE`) e trava simétrica de deriva ($\pm 30\%$ / $\pm 20\%$). | E07, E11 |
+| **RF10** | Trilha de auditoria imutável (`audit_logs`) encadeada por SHA-256 por projeto e ancoragem externa WORM assinada exclusivamente com Ed25519. | E02, E04, E10 |
+| **RF11** | Interface web mínima funcional com tabela crítica ($\mathrm{IC}_i$, $TF_i$), resumo quantílico, alertas `RF12` e cartão segregado de aprovação Cat. 2 (racional da IA recolhido por padrão, texto puro). | E11 |
+| **RF12** | Motor de regras determinísticas de alerta no `Core PM Service` (disparo imediato quando $P_{85}$ viola a meta ou $\mathrm{IC}_i$ excede limiar, independente da IA). | E05, E11 |
 
 ---
 
-## 4. Requisitos Não-Funcionais, SLAs & Privacidade (LGPD/GDPR)
-- **SLAs de Latência:**
-  - Operações síncronas de leitura/UI: `< 300ms` (p95).
-  - Processamentos assíncronos / workers pesados: delegados a filas/jobs dedicados sem bloquear a thread HTTP.
-- **Privacidade & Ciclo de Vida de Dados:**
-  - Arquivos temporários e payloads transitórios devem expirar automaticamente (ex.: *Lifecycle Policy* de 24h em Cloud Storage e limpeza imediata de `/tmp` em bloco `finally`).
-  - Direito ao esquecimento: exclusão em cascata de dados de banco, objetos binários e conta de autenticação.
+## 3. Requisitos Não Funcionais (`RNF01`–`RNF09`)
+
+| ID | Requisito | Critério Verificável |
+| :--- | :--- | :--- |
+| **RNF01** | Autenticação JWT e autorização RBAC | Rotas Cat. 2 retornam `403 Forbidden` para papéis não-Gerente. |
+| **RNF02** | Minimização de dados e privacidade (*allowlist*) | Zero código-fonte, *diffs*, logs de CI ou PII enviados ao LLM; títulos ≤ 120 chars, resumos ≤ 280 chars. |
+| **RNF03** | Integridade e não-repúdio da auditoria (CA2) | `UPDATE`/`DELETE` revogados + trigger bloqueante + cadeia SHA-256 + âncora Ed25519 (100% detecção em CA2). |
+| **RNF04** | Segurança de saída e proteção XSS | JSON Schema `additionalProperties: false`, renderização em texto puro e `CSP: default-src 'self'; script-src 'self'; object-src 'none'`. |
+| **RNF05** | Idempotência e resiliência de eventos | `delivery_id` único em `project_events` e *debounce* de 30 s. |
+| **RNF06** | Desempenho computacional | (i) Motor em memória: mediana `< 500 ms` (200 tarefas, 300 deps, $N=10.000$); (ii) Ponta a ponta: $P_{95} < 2{,}0\text{ s}$. |
+| **RNF07** | Controle de consumo e *rate limiting* de IA | Máximo 6 invocações/min por projeto, `max_tokens = 1024`, disparo condicional por relevância. |
+| **RNF08** | Reprodutibilidade determinística | Resultados idênticos em `float64` entre 1, 4 e 16 *workers* via `Mix64`/`SplitMix64` e soma de Kahan. |
+| **RNF09** | Rastreabilidade e fidelidade numérica | Amarração por `project_id`/`state_version`/`scenario_id` e verificador numérico pós-geração ($\pm 0{,}05$ / $\pm 0{,}01$). |
+
+---
+
+## 4. Provedores de LLM Suportados (`E07` / `E10`)
+- **Experimento confirmatório (Dimensão 5 — `E10`):** Modelo único **Llama-3** (`temperature = 0.0`) via adapter compatível com API OpenAI/Ollama.
+- **Desenvolvimento e testes integrados:** Suporte adicional via *adapter* para **Gemini 2.5 Flash** (`temperature = 0.0`, camada gratuita) e *stub* determinístico em testes automatizados (CI/TDD).
