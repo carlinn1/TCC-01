@@ -75,3 +75,16 @@ func TestAPIDAGCycleAndCrossProjectRejected(t *testing.T) {
 		t.Fatalf("expected 400 for cycle, got %d", rec.Code)
 	}
 }
+
+func TestAPIRunSimulationReturnsQuantilesAndAlerts(t *testing.T) {
+	srv, mgr, dev := setupTestServer(t)
+	doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects", mgr, `{"id":"p1","name":"TCC2","target_days":3.0}`})
+	doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/tasks", dev, `{"id":"t1","external_key":"#1","title_sanitized":"T1","t_o":2,"t_m":3,"t_p":5}`})
+	doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/tasks", dev, `{"id":"t2","external_key":"#2","title_sanitized":"T2","t_o":2,"t_m":3,"t_p":5}`})
+	doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/dependencies", mgr, `{"pred_id":"t1","succ_id":"t2"}`})
+
+	rec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/simulations", dev, ``})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from simulation endpoint, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

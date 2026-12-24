@@ -8,6 +8,7 @@ import (
 
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
+	"github.com/carlinn1/tcc-sistema/internal/simulation"
 )
 
 const (
@@ -50,6 +51,7 @@ func NewServer(store *Store, verifier *auth.Verifier) *Server {
 	s.mux.Handle("GET /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleListTasks)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleCreateTask)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/dependencies", mgrOnly(http.HandlerFunc(s.handleAddDependency)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/simulations", anyRole(http.HandlerFunc(s.handleRunSimulation)))
 	return s
 }
 
@@ -172,6 +174,32 @@ func parsePagination(r *http.Request) (int, int, bool) {
 		offset = v
 	}
 	return limit, offset, true
+}
+
+func (s *Server) handleRunSimulation(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	s.store.mu.RLock()
+	proj, ok := s.store.projects[projectID]
+	tasks := append([]domain.Task(nil), s.store.tasks[projectID]...)
+	deps := append([]domain.Dependency(nil), s.store.deps[projectID]...)
+	s.store.mu.RUnlock()
+	if !ok {
+		http.Error(w, "project not found", http.StatusNotFound)
+		return
+	}
+	res, err := simulation.Run(simulation.Config{
+		ProjectID: projectID, Tasks: tasks, Deps: deps, Lambda: proj.Lambda, Seed: 42, Iterations: 2000, Workers: 4,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	alerts := simulation.EvaluateAlerts(res, simulation.AlertPolicy{TargetDays: proj.TargetDays, CritThreshold: 0.70})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"t_cpm": res.TCPM, "mean_f": res.MeanF, "mcse_mean": res.MCSEMean,
+		"p50": res.P50, "p85": res.P85, "p95": res.P95,
+		"crit_indices": res.CritIndices, "is_stale": false, "alerts": alerts,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

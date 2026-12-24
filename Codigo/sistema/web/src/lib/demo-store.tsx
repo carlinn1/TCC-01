@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createInitialDemoState } from "@/lib/demo-data";
-import { ApiError } from "@/lib/api-client";
+import { ApiError, apiRequest, isMockMode } from "@/lib/api-client";
 import { approvalBlockReason, can, isDraftExpired, validatePert, wouldCreateCycle, type Permission } from "@/lib/governance";
 import type {
   DemoState,
@@ -124,11 +124,22 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         DEVELOPER: "Lucas Almeida",
         AUDITOR: "Beatriz Reis",
       };
-      const header = window.btoa(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-      const payload = window.btoa(JSON.stringify({ sub: `usr_${role.toLowerCase()}_01`, role, exp: 9999999999 }));
-      const token = `${header}.${payload}.demo_signature`;
+      let token: string;
+      let sub = `usr_${role.toLowerCase()}_01`;
+      if (!isMockMode) {
+        const res = await apiRequest<{ token: string; user: { sub: string; role: Role } }>("/api/v1/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ email, role }),
+        });
+        token = res.token;
+        sub = res.user.sub;
+      } else {
+        const header = window.btoa(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+        const payload = window.btoa(JSON.stringify({ sub, role, exp: 9999999999 }));
+        token = `${header}.${payload}.demo_signature`;
+      }
       const nextSession: Session = {
-        sub: `usr_${role.toLowerCase()}_01`,
+        sub,
         name: names[role],
         email,
         role,
