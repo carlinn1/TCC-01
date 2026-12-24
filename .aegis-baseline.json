@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-24T11:29:27.260Z",
+  "gates": {
+    "Clean Code 22 Rules Scan::node .agents/scripts/scan-clean-code.mjs --changed --enforce-zero-rules": 173
+  }
+}

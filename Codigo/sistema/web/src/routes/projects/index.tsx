@@ -1,0 +1,56 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArrowUpRight, CheckCircle2, Clock3, FolderKanban, ShieldCheck } from "lucide-react";
+import { AppShell } from "@/components/app-shell";
+import { PageHeader, PermissionHint, ProposalStatusBadge } from "@/components/common";
+import { NewProjectDialog } from "@/components/project-dialogs";
+import { useDemo } from "@/lib/demo-store";
+import { formatNumber } from "@/lib/format";
+import { can } from "@/lib/governance";
+import { cn } from "@/lib/utils";
+
+export const Route = createFileRoute("/projects/")({
+  head: () => ({ meta: [
+    { title: "Projetos · Tática" }, { name: "description", content: "Portfólio de cronogramas com margem tática P85 e propostas de IA governadas." },
+    { property: "og:title", content: "Projetos · Tática" }, { property: "og:description", content: "Acompanhe metas, versões e riscos do portfólio." },
+    { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary_large_image" },
+  ] }),
+  component: ProjectsPage,
+});
+
+function ProjectsPage() {
+  const { state, session } = useDemo();
+  const pending = state.proposals.filter((proposal) => proposal.status === "PENDING_APPROVAL").length;
+  const onTarget = state.projects.filter((project) => project.scenario && project.scenario.p85 <= project.targetDays).length;
+  return (
+    <AppShell>
+      <PageHeader eyebrow="Visão do portfólio" title="Projetos" description="Selecione um projeto para analisar sua margem tática, caminho crítico e decisões pendentes." actions={<NewProjectDialog />} />
+      <section className="mb-6 grid gap-3 sm:grid-cols-3" aria-label="Resumo do portfólio">
+        <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between text-xs text-muted-foreground">Projetos ativos<FolderKanban className="h-4 w-4" /></div><div className="mt-3 font-mono text-2xl font-semibold">{state.projects.length}</div><div className="mt-1 text-[11px] text-muted-foreground">com integração GitHub/CI</div></div>
+        <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between text-xs text-muted-foreground">Dentro da meta P85<CheckCircle2 className="h-4 w-4 text-success" /></div><div className="mt-3 font-mono text-2xl font-semibold">{onTarget}<span className="text-sm text-muted-foreground"> / {state.projects.length}</span></div><div className="mt-1 text-[11px] text-muted-foreground">probabilidade de entrega ≥ 85%</div></div>
+        <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between text-xs text-muted-foreground">Aguardando gestor<Clock3 className="h-4 w-4 text-warning" /></div><div className="mt-3 font-mono text-2xl font-semibold">{pending}</div><div className="mt-1 text-[11px] text-muted-foreground">propostas Categoria 2</div></div>
+      </section>
+      {!can(session?.role ?? null, "CREATE_PROJECT") && <div className="mb-4 rounded-lg border bg-secondary/50 px-4 py-3"><PermissionHint>Seu perfil pode consultar projetos; apenas MANAGER cria novos projetos.</PermissionHint></div>}
+      <section className="grid gap-4 xl:grid-cols-2" aria-label="Lista de projetos">
+        {state.projects.map((project) => {
+          const scenario = project.scenario;
+          const exceeds = scenario ? scenario.p85 > project.targetDays : false;
+          const projectPending = state.proposals.filter((proposal) => proposal.projectId === project.id && proposal.status === "PENDING_APPROVAL").length;
+          return (
+            <Link key={project.id} to="/projects/$projectId" params={{ projectId: project.id }} className="group rounded-xl border bg-card p-5 shadow-xs transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md">
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex min-w-0 items-center gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-accent font-mono text-[10px] font-bold text-accent-foreground">{project.code}</div><div className="min-w-0"><h2 className="truncate text-base font-semibold tracking-[-0.02em] group-hover:text-primary">{project.name}</h2><p className="mt-1 truncate text-xs text-muted-foreground">{project.description}</p></div></div>
+                <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary" />
+              </div>
+              <div className="my-5 grid grid-cols-[1fr_auto] items-end gap-4 rounded-lg bg-secondary/45 p-4">
+                <div><div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">Margem tática P85<span className={cn("h-2 w-2 rounded-full", !scenario ? "bg-muted-foreground" : exceeds ? "bg-destructive" : "bg-success")} /></div><div className="mt-2 font-mono text-3xl font-semibold tracking-[-0.06em]">{scenario ? formatNumber(scenario.p85) : "—"}<span className="ml-1 text-xs font-normal tracking-normal text-muted-foreground">d.u.</span></div><div className="mt-1 text-[11px] text-muted-foreground">Meta contratual: {formatNumber(project.targetDays)} d.u.</div></div>
+                <div className={cn("rounded-lg border px-3 py-2 text-right", scenario ? exceeds ? "border-destructive/20 bg-danger-soft text-destructive" : "border-success/20 bg-success-soft text-success" : "bg-card text-muted-foreground")}><div className="text-[9px] font-semibold uppercase tracking-wider">{!scenario ? "Pendente" : exceeds ? "Acima da meta" : "Dentro da meta"}</div>{scenario && <div className="mt-1 font-mono text-xs">{exceeds ? "+" : "−"}{formatNumber(Math.abs(scenario.p85 - project.targetDays))} d.u.</div>}</div>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] text-muted-foreground"><span className="font-mono">state_version <strong className="text-foreground">v{project.stateVersion}</strong></span><span className="font-mono">baseline <strong className="text-foreground">v{project.baselineVersion}</strong></span><span className="font-mono">c_rev {project.cRev.toFixed(2)}</span><span className="ml-auto flex items-center gap-2">{projectPending > 0 ? <><span className="h-1.5 w-1.5 rounded-full bg-warning" />{projectPending} pendente{projectPending > 1 ? "s" : ""}</> : <><ShieldCheck className="h-3.5 w-3.5 text-success" />Sem pendências</>}</span></div>
+              {scenario?.isStale && <div className="mt-4 border-t pt-3"><ProposalStatusBadge status="STALE" /><span className="ml-2 text-[10px] text-muted-foreground">Cenário calculado sobre v{scenario.simulatedStateVersion}</span></div>}
+            </Link>
+          );
+        })}
+      </section>
+    </AppShell>
+  );
+}
