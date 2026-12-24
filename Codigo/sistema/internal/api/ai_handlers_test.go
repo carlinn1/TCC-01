@@ -39,3 +39,14 @@ func TestAIAnalyzeAntiIDORFailClosedAndRateLimit(t *testing.T) {
 		t.Fatalf("expected REJECTED + SECURITY_POLICY_VIOLATION, got %+v", body)
 	}
 }
+
+func TestResolveLLMClientSwitchesToGeminiWhenKeyConfigured(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	if _, ok := resolveLLMClient().(llm.StubClient); !ok {
+		t.Fatalf("expected StubClient when GEMINI_API_KEY is empty")
+	}
+	t.Setenv("GEMINI_API_KEY", "test-gemini-key-for-unit-test")
+	if _, ok := resolveLLMClient().(*llm.GeminiClient); !ok {
+		t.Fatalf("expected *llm.GeminiClient when GEMINI_API_KEY is set")
+	}
+}

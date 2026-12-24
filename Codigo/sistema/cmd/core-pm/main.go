@@ -39,6 +39,12 @@ func main() {
 	userStore, cleanup := initUserStore(dbURL)
 	defer cleanup()
 
+	if strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) != "" {
+		log.Println("[core-pm] LLM provider: gemini-2.5-flash (live)")
+	} else {
+		log.Println("[core-pm] LLM provider: deterministic stub (set GEMINI_API_KEY in Codigo/sistema/.env for live Gemini 2.5 Flash)")
+	}
+
 	apiSrv := api.NewServerWithUsers(api.NewStore(), userStore, verifier)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

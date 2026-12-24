@@ -3,7 +3,9 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/carlinn1/tcc-sistema/internal/auth"
@@ -65,7 +67,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	sealer := resolveSealer()
 	s := &Server{
 		store: store, users: users, verifier: verifier, sealer: sealer,
-		ghSyncer: ghCli, llmClient: defaultStubLLM(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
+		ghSyncer: ghCli, llmClient: resolveLLMClient(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
 		oauth: OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
 		mux: http.NewServeMux(),
 	}
@@ -98,6 +100,19 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("GET /api/v1/projects/{projectID}/audit-logs", anyRole(http.HandlerFunc(s.handleListAuditLogs)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/audit-anchors", anyRole(http.HandlerFunc(s.handleListAuditAnchors)))
 	return s
+}
+
+func resolveLLMClient() llm.Client {
+	if key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); key != "" {
+		baseURL := strings.TrimSpace(os.Getenv("GEMINI_BASE_URL"))
+		if baseURL == "" {
+			baseURL = "https://generativelanguage.googleapis.com"
+		}
+		if cli, err := llm.NewGeminiClient(llm.HTTPConfig{BaseURL: baseURL, APIKey: key, Model: "gemini-2.5-flash"}); err == nil {
+			return cli
+		}
+	}
+	return defaultStubLLM()
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
