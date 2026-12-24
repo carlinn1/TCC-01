@@ -1,0 +1,65 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/carlinn1/tcc-sistema/internal/audit"
+	"github.com/carlinn1/tcc-sistema/internal/auth"
+	"github.com/carlinn1/tcc-sistema/internal/domain"
+	"github.com/carlinn1/tcc-sistema/internal/storage"
+)
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	s.store.mu.RLock()
+	out := make([]domain.Project, 0)
+	for _, p := range s.store.projects {
+		if _, err := s.users.GetMemberRole(r.Context(), p.ID, claims.Sub); err == nil {
+			out = append(out, p)
+		}
+	}
+	s.store.mu.RUnlock()
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	if !s.isProjectMember(r, projectID) {
+		writeErr(w, http.StatusForbidden, "not a member of this project")
+		return
+	}
+	s.store.mu.RLock()
+	deps := append([]domain.Dependency(nil), s.store.deps[projectID]...)
+	s.store.mu.RUnlock()
+	if deps == nil {
+		deps = []domain.Dependency{}
+	}
+	writeJSON(w, http.StatusOK, deps)
+}
+
+func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	if !s.isProjectMember(r, projectID) {
+		writeErr(w, http.StatusForbidden, "not a member of this project")
+		return
+	}
+	writeJSON(w, http.StatusOK, []audit.LogEntry{})
+}
+
+func (s *Server) handleListAuditAnchors(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	if !s.isProjectMember(r, projectID) {
+		writeErr(w, http.StatusForbidden, "not a member of this project")
+		return
+	}
+	writeJSON(w, http.StatusOK, []storage.AnchorRecord{})
+}
+
+func (s *Server) isProjectMember(r *http.Request, projectID string) bool {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok {
+		return false
+	}
+	_, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
+	return err == nil
+}

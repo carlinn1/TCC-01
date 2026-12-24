@@ -6,6 +6,7 @@ import { Logo, LogoMark } from "@/components/logo";
 import { RoleBadge } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { useDemo } from "@/lib/demo-store";
+import { isMockMode } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 
 const navClass = "flex h-10 items-center gap-3 rounded-lg px-3 text-[13px] font-medium text-sidebar-foreground/75 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground";
@@ -67,7 +68,9 @@ function SidebarContent({ projectId, onNavigate }: { projectId?: string | undefi
           <div className="flex items-center gap-2 text-[11px] font-semibold text-accent-foreground"><ShieldCheck className="h-4 w-4" />Governança fail-closed</div>
           <p className="mt-1.5 text-[10px] leading-4 text-muted-foreground">Nenhuma saída de IA altera a linha de base sem aprovação humana.</p>
         </div>
-        <Button variant="ghost" size="sm" className="mt-2 w-full justify-start text-[11px] text-muted-foreground" onClick={() => { resetDemo(); toast.success("Dados de demonstração restaurados."); }}><RotateCcw />Restaurar dados demo</Button>
+        {isMockMode && (
+          <Button variant="ghost" size="sm" className="mt-2 w-full justify-start text-[11px] text-muted-foreground" onClick={() => { resetDemo(); toast.success("Dados de demonstração restaurados."); }}><RotateCcw />Restaurar dados demo</Button>
+        )}
       </div>
     </div>
   );
@@ -108,7 +111,7 @@ export function AppShell({ children, projectId }: { children: ReactNode; project
               <div className="flex items-center gap-2 text-xs"><Link to="/projects" className="hidden text-muted-foreground hover:text-foreground sm:inline">Projetos</Link><ChevronRight className="hidden h-3 w-3 text-muted-foreground sm:block" /><span className="truncate font-medium">{project.name}</span><span className="hidden rounded bg-secondary px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground sm:inline">v{project.stateVersion}</span></div>
             ) : <div className="text-xs font-medium text-muted-foreground">Portfólio de projetos</div>}
           </div>
-          <span className="hidden rounded-md border border-warning/25 bg-warning-soft px-2 py-1 font-mono text-[9px] text-warning sm:inline">DEMO</span>
+          {isMockMode && <span className="hidden rounded-md border border-warning/25 bg-warning-soft px-2 py-1 font-mono text-[9px] text-warning sm:inline">DEMO</span>}
           {project && <div className="hidden items-center gap-1.5 text-[10px] text-muted-foreground xl:flex"><Github className="h-3.5 w-3.5" /><span className="font-mono">{project.repository}</span><span className="h-1.5 w-1.5 rounded-full bg-success" /></div>}
           <Button variant="ghost" size="icon-sm" onClick={toggleTheme} aria-label={theme === "light" ? "Ativar modo escuro" : "Ativar modo claro"} title={theme === "light" ? "Modo escuro" : "Modo claro"}>{theme === "light" ? <Moon /> : <Sun />}</Button>
           {project && (

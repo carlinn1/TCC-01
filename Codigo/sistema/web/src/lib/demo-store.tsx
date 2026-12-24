@@ -92,7 +92,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }, [theme, hydrated]);
 
   useEffect(() => {
-    if (hydrated) window.localStorage.setItem("tatica.demo", JSON.stringify(state));
+    if (hydrated && isMockMode) window.localStorage.setItem("tatica.demo", JSON.stringify(state));
   }, [state, hydrated]);
 
   useEffect(() => {
