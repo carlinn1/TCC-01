@@ -1,14 +1,25 @@
-import { useId, useState, type ChangeEvent, type FormEvent } from "react";
-import { createFileRoute } from "@tanstack/react-router";
-import { Camera, CheckCircle2, Github, KeyRound, Link2, Save, User } from "lucide-react";
+import { useEffect, useId, useState, type ChangeEvent, type FormEvent } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { Camera, CheckCircle2, Download, Github, KeyRound, Link2, RefreshCw, Save, User } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader, RoleBadge, showError } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { isMockMode } from "@/lib/api-client";
+import { apiRequest, isMockMode } from "@/lib/api-client";
 import { useDemo } from "@/lib/demo-store";
+import type { Role } from "@/lib/demo-types";
+
+interface GitHubRepoItem {
+  id: number;
+  owner: string;
+  name: string;
+  full_name: string;
+  description: string;
+  private: boolean;
+  derived_role: Role;
+}
 
 export const Route = createFileRoute("/profile")({
   head: () => ({
@@ -24,7 +35,8 @@ const ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_AVATAR_BYTES = 1024 * 1024;
 
 function ProfilePage() {
-  const { session, updateProfile, startOAuth } = useDemo();
+  const { session, updateProfile, startOAuth, refreshProjects } = useDemo();
+  const navigate = useNavigate();
   const [name, setName] = useState(session?.name ?? "");
   const [githubUsername, setGithubUsername] = useState(session?.githubUsername ?? "");
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(session?.avatarDataUrl);
@@ -32,7 +44,48 @@ function ProfilePage() {
   const [newPassword, setNewPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [connectingGitHub, setConnectingGitHub] = useState(false);
+  const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
+  const [loadingRepos, setLoadingRepos] = useState(false);
+  const [repoFilter, setRepoFilter] = useState("");
+  const [importingRepo, setImportingRepo] = useState<string | null>(null);
   const id = useId();
+
+  const loadGitHubRepos = async () => {
+    if (isMockMode || !session?.githubConnected) return;
+    setLoadingRepos(true);
+    try {
+      const list = await apiRequest<GitHubRepoItem[]>("/api/v1/github/repositories");
+      setRepos(Array.isArray(list) ? list : []);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setLoadingRepos(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isMockMode && session?.githubConnected) {
+      void loadGitHubRepos();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.githubConnected]);
+
+  const handleImportRepo = async (repo: GitHubRepoItem) => {
+    setImportingRepo(repo.full_name);
+    try {
+      const res = await apiRequest<{ project: { id: string }; derived_role: Role; imported_tasks: number }>("/api/v1/github/repositories/import", {
+        method: "POST",
+        body: JSON.stringify({ repo_owner: repo.owner, repo_name: repo.name, target_days: 30 }),
+      });
+      await refreshProjects();
+      toast.success(`${repo.full_name} importado como ${res.derived_role} (${res.imported_tasks} issues).`);
+      void navigate({ to: "/projects" });
+    } catch (error) {
+      showError(error);
+    } finally {
+      setImportingRepo(null);
+    }
+  };
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -159,6 +212,55 @@ function ProfilePage() {
                   {connectingGitHub ? "Redirecionando…" : session?.githubConnected ? "Reconectar GitHub" : "Conectar conta GitHub"}
                 </Button>
               </div>
+              {session?.githubConnected && (
+                <div className="mt-4 space-y-3 border-t pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium">Seus repositórios no GitHub ({repos.length})</span>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={repoFilter}
+                        onChange={(e) => setRepoFilter(e.target.value)}
+                        placeholder="Filtrar repositório…"
+                        className="h-8 w-44 text-xs"
+                      />
+                      <Button type="button" variant="outline" size="sm" disabled={loadingRepos} onClick={() => void loadGitHubRepos()}>
+                        <RefreshCw className={`h-3.5 w-3.5 ${loadingRepos ? "animate-spin" : ""}`} />
+                        Atualizar
+                      </Button>
+                    </div>
+                  </div>
+                  {loadingRepos ? (
+                    <p className="text-xs text-muted-foreground">Carregando repositórios do GitHub…</p>
+                  ) : repos.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">Nenhum repositório encontrado para esta conta GitHub.</p>
+                  ) : (
+                    <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                      {repos
+                        .filter((r) => r.full_name.toLowerCase().includes(repoFilter.trim().toLowerCase()))
+                        .map((repo) => (
+                          <div key={repo.id} className="flex items-center justify-between gap-3 rounded-lg border bg-card p-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate font-mono text-xs font-semibold">{repo.full_name}</span>
+                                <RoleBadge role={repo.derived_role} />
+                              </div>
+                              {repo.description && <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{repo.description}</p>}
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={importingRepo !== null}
+                              onClick={() => void handleImportRepo(repo)}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              {importingRepo === repo.full_name ? "Importando…" : "Autorizar e importar"}
+                            </Button>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

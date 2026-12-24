@@ -71,6 +71,7 @@ interface DemoContextValue {
   startOAuth: (provider: "github" | "google", mode?: "login" | "connect") => Promise<void>;
   applyOAuthSession: (token: string, user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string; github_connected?: boolean }) => void;
   applyGitHubConnectedUser: (user: { name: string; github_username?: string; github_connected?: boolean }) => void;
+  refreshProjects: () => Promise<void>;
   updateProfile: (input: { name: string; githubUsername?: string | undefined; avatarDataUrl?: string | undefined; currentPassword?: string | undefined; newPassword?: string | undefined }) => Promise<void>;
   logout: () => void;
   toggleTheme: () => void;
@@ -278,6 +279,12 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         window.localStorage.setItem("tatica.session", JSON.stringify(light));
         return next;
       });
+    },
+    refreshProjects: async () => {
+      if (isMockMode || !session?.token) return;
+      const apiProjects = await apiRequest<ApiProject[]>("/api/v1/projects");
+      const mapped = Array.isArray(apiProjects) ? apiProjects.map(mapApiProjectToProject) : [];
+      setState((current) => ({ ...current, projects: mapped }));
     },
     updateProfile: async (input) => {
       if (!session) throw new ApiError(401, "Sessão não encontrada.");

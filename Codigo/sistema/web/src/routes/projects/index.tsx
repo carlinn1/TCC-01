@@ -40,7 +40,7 @@ function ProjectsPage() {
           </p>
           <div className="mt-6 flex items-center justify-center gap-3">
             <Link to="/profile" className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground hover:bg-primary/90">
-              Conectar GitHub no Perfil
+              {session?.githubConnected ? "Escolher repositório GitHub no Perfil" : "Conectar GitHub no Perfil"}
               <ArrowUpRight className="h-3.5 w-3.5" />
             </Link>
             {isMockMode && <NewProjectDialog />}
