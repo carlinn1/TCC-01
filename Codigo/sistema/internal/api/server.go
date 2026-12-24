@@ -7,7 +7,9 @@ import (
 	"sync"
 
 	"github.com/carlinn1/tcc-sistema/internal/auth"
+	"github.com/carlinn1/tcc-sistema/internal/crypto"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
+	"github.com/carlinn1/tcc-sistema/internal/githubsync"
 	"github.com/carlinn1/tcc-sistema/internal/simulation"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
@@ -24,6 +26,7 @@ type Store struct {
 	projects map[string]domain.Project
 	tasks    map[string][]domain.Task
 	deps     map[string][]domain.Dependency
+	github   map[string]storedGitHubIntegration
 }
 
 // NewStore initializes a thread-safe store.
@@ -32,6 +35,7 @@ func NewStore() *Store {
 		projects: make(map[string]domain.Project),
 		tasks:    make(map[string][]domain.Task),
 		deps:     make(map[string][]domain.Dependency),
+		github:   make(map[string]storedGitHubIntegration),
 	}
 }
 
@@ -40,6 +44,8 @@ type Server struct {
 	store    *Store
 	users    UserStore
 	verifier *auth.Verifier
+	sealer   *crypto.Sealer
+	ghSyncer *githubsync.Client
 	mux      *http.ServeMux
 }
 
@@ -50,7 +56,8 @@ func NewServer(store *Store, verifier *auth.Verifier) *Server {
 
 // NewServerWithUsers wires all REST routes with an explicit UserStore (PG16 or Memory).
 func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) *Server {
-	s := &Server{store: store, users: users, verifier: verifier, mux: http.NewServeMux()}
+	ghCli, _ := githubsync.NewClient("", 0)
+	s := &Server{store: store, users: users, verifier: verifier, sealer: defaultDevSealer(), ghSyncer: ghCli, mux: http.NewServeMux()}
 	anyRole := verifier.RequireRoles(auth.RoleManager, auth.RoleDeveloper, auth.RoleAuditor)
 	mgrOnly := verifier.RequireRoles(auth.RoleManager)
 
@@ -63,6 +70,8 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("POST /api/v1/projects", mgrOnly(http.HandlerFunc(s.handleCreateProject)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/members", anyRole(http.HandlerFunc(s.handleListMembers)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/members", anyRole(http.HandlerFunc(s.handleInviteMember)))
+	s.mux.Handle("PUT /api/v1/projects/{projectID}/github", anyRole(http.HandlerFunc(s.handleConfigureGitHub)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/github/sync", anyRole(http.HandlerFunc(s.handleSyncGitHub)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleListTasks)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleCreateTask)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleListDependencies)))
