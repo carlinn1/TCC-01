@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Bell, Boxes, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Github, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sun, User, X } from "lucide-react";
+import { Bell, Boxes, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Github, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sparkles, Sun, User, X } from "lucide-react";
 import { toast } from "sonner";
 import { Logo, LogoMark } from "@/components/logo";
 import { RoleBadge } from "@/components/common";
@@ -20,6 +20,9 @@ function ProjectNavigation({ projectId, onNavigate }: { projectId: string; onNav
     <nav className="space-y-1" aria-label="Navegação do projeto">
       <Link to="/projects/$projectId" params={{ projectId }} activeOptions={{ exact: true }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
         <CircleGauge className="h-4 w-4" />Dashboard tático
+      </Link>
+      <Link to="/projects/$projectId/assistant" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
+        <Sparkles className="h-4 w-4" />Assistente IA
       </Link>
       <Link to="/projects/$projectId/approvals" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
         <ClipboardCheck className="h-4 w-4" /><span className="flex-1">Aprovações</span>

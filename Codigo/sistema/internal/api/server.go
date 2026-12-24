@@ -10,6 +10,7 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/crypto"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 	"github.com/carlinn1/tcc-sistema/internal/githubsync"
+	"github.com/carlinn1/tcc-sistema/internal/llm"
 	"github.com/carlinn1/tcc-sistema/internal/simulation"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
@@ -41,12 +42,14 @@ func NewStore() *Store {
 
 // Server exposes Core PM Service HTTP routes with JWT/RBAC and pagination (RF01, RF02, RNF01).
 type Server struct {
-	store    *Store
-	users    UserStore
-	verifier *auth.Verifier
-	sealer   *crypto.Sealer
-	ghSyncer *githubsync.Client
-	mux      *http.ServeMux
+	store     *Store
+	users     UserStore
+	verifier  *auth.Verifier
+	sealer    *crypto.Sealer
+	ghSyncer  *githubsync.Client
+	llmClient llm.Client
+	aiLimiter *llm.RateLimiter
+	mux       *http.ServeMux
 }
 
 // NewServer wires all REST routes and RBAC guards (uses in-memory UserStore by default).
@@ -57,7 +60,11 @@ func NewServer(store *Store, verifier *auth.Verifier) *Server {
 // NewServerWithUsers wires all REST routes with an explicit UserStore (PG16 or Memory).
 func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) *Server {
 	ghCli, _ := githubsync.NewClient("", 0)
-	s := &Server{store: store, users: users, verifier: verifier, sealer: defaultDevSealer(), ghSyncer: ghCli, mux: http.NewServeMux()}
+	s := &Server{
+		store: store, users: users, verifier: verifier, sealer: defaultDevSealer(),
+		ghSyncer: ghCli, llmClient: defaultStubLLM(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
+		mux: http.NewServeMux(),
+	}
 	anyRole := verifier.RequireRoles(auth.RoleManager, auth.RoleDeveloper, auth.RoleAuditor)
 	mgrOnly := verifier.RequireRoles(auth.RoleManager)
 
@@ -72,6 +79,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("POST /api/v1/projects/{projectID}/members", anyRole(http.HandlerFunc(s.handleInviteMember)))
 	s.mux.Handle("PUT /api/v1/projects/{projectID}/github", anyRole(http.HandlerFunc(s.handleConfigureGitHub)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/github/sync", anyRole(http.HandlerFunc(s.handleSyncGitHub)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/ai/analyze", anyRole(http.HandlerFunc(s.handleAIAnalyze)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleListTasks)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleCreateTask)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleListDependencies)))

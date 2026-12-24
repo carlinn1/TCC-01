@@ -16,6 +16,7 @@ import { Route as ProjectsIndexRouteImport } from './routes/projects/index'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects/$projectId'
 import { Route as ProjectsProjectIdIndexRouteImport } from './routes/projects/$projectId/index'
 import { Route as ProjectsProjectIdApprovalsRouteImport } from './routes/projects/$projectId/approvals'
+import { Route as ProjectsProjectIdAssistantRouteImport } from './routes/projects/$projectId/assistant'
 import { Route as ProjectsProjectIdAuditRouteImport } from './routes/projects/$projectId/audit'
 import { Route as ProjectsProjectIdDraftRisksRouteImport } from './routes/projects/$projectId/draft-risks'
 
@@ -55,6 +56,12 @@ const ProjectsProjectIdApprovalsRoute =
     path: '/approvals',
     getParentRoute: () => ProjectsProjectIdRoute,
   } as any)
+const ProjectsProjectIdAssistantRoute =
+  ProjectsProjectIdAssistantRouteImport.update({
+    id: '/assistant',
+    path: '/assistant',
+    getParentRoute: () => ProjectsProjectIdRoute,
+  } as any)
 const ProjectsProjectIdAuditRoute = ProjectsProjectIdAuditRouteImport.update({
   id: '/audit',
   path: '/audit',
@@ -74,6 +81,7 @@ export interface FileRoutesByFullPath {
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
   '/projects/': typeof ProjectsIndexRoute
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
+  '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
   '/projects/$projectId/': typeof ProjectsProjectIdIndexRoute
@@ -84,6 +92,7 @@ export interface FileRoutesByTo {
   '/profile': typeof ProfileRoute
   '/projects': typeof ProjectsIndexRoute
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
+  '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
   '/projects/$projectId': typeof ProjectsProjectIdIndexRoute
@@ -96,6 +105,7 @@ export interface FileRoutesById {
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
   '/projects/': typeof ProjectsIndexRoute
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
+  '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
   '/projects/$projectId/': typeof ProjectsProjectIdIndexRoute
@@ -109,6 +119,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId'
     | '/projects/'
     | '/projects/$projectId/approvals'
+    | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
     | '/projects/$projectId/draft-risks'
     | '/projects/$projectId/'
@@ -119,6 +130,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/projects'
     | '/projects/$projectId/approvals'
+    | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
     | '/projects/$projectId/draft-risks'
     | '/projects/$projectId'
@@ -130,6 +142,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId'
     | '/projects/'
     | '/projects/$projectId/approvals'
+    | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
     | '/projects/$projectId/draft-risks'
     | '/projects/$projectId/'
@@ -194,6 +207,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProjectsProjectIdApprovalsRouteImport
       parentRoute: typeof ProjectsProjectIdRoute
     }
+    '/projects/$projectId/assistant': {
+      id: '/projects/$projectId/assistant'
+      path: '/assistant'
+      fullPath: '/projects/$projectId/assistant'
+      preLoaderRoute: typeof ProjectsProjectIdAssistantRouteImport
+      parentRoute: typeof ProjectsProjectIdRoute
+    }
     '/projects/$projectId/audit': {
       id: '/projects/$projectId/audit'
       path: '/audit'
@@ -213,6 +233,7 @@ declare module '@tanstack/react-router' {
 
 interface ProjectsProjectIdRouteChildren {
   ProjectsProjectIdApprovalsRoute: typeof ProjectsProjectIdApprovalsRoute
+  ProjectsProjectIdAssistantRoute: typeof ProjectsProjectIdAssistantRoute
   ProjectsProjectIdAuditRoute: typeof ProjectsProjectIdAuditRoute
   ProjectsProjectIdDraftRisksRoute: typeof ProjectsProjectIdDraftRisksRoute
   ProjectsProjectIdIndexRoute: typeof ProjectsProjectIdIndexRoute
@@ -220,6 +241,7 @@ interface ProjectsProjectIdRouteChildren {
 
 const ProjectsProjectIdRouteChildren: ProjectsProjectIdRouteChildren = {
   ProjectsProjectIdApprovalsRoute: ProjectsProjectIdApprovalsRoute,
+  ProjectsProjectIdAssistantRoute: ProjectsProjectIdAssistantRoute,
   ProjectsProjectIdAuditRoute: ProjectsProjectIdAuditRoute,
   ProjectsProjectIdDraftRisksRoute: ProjectsProjectIdDraftRisksRoute,
   ProjectsProjectIdIndexRoute: ProjectsProjectIdIndexRoute,
