@@ -41,14 +41,14 @@ func doJSON(srv *Server, spec jsonReq) *httptest.ResponseRecorder {
 func TestAPIRBACAndPaginationValidation(t *testing.T) {
 	srv, mgr, dev := setupTestServer(t)
 
-	rec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects", dev, `{"id":"p1","name":"TCC2","target_days":20}`})
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403, got %d", rec.Code)
-	}
-
-	rec = doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects", mgr, `{"id":"p1","name":"TCC2","target_days":20}`})
+	rec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects", mgr, `{"id":"p1","name":"TCC2","target_days":20}`})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", rec.Code)
+	}
+
+	// Non-MANAGER blocked (403) on manager-only mutation route (RNF01)
+	if rec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/dependencies", dev, `{"pred_id":"t1","succ_id":"t2"}`}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for developer on manager-only route, got %d", rec.Code)
 	}
 
 	if rec := doJSON(srv, jsonReq{http.MethodGet, "/api/v1/projects/p1/tasks?limit=0", dev, ""}); rec.Code != http.StatusBadRequest {

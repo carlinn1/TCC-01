@@ -14,6 +14,51 @@ import type {
 
 type Theme = "light" | "dark";
 
+export interface ApiProject {
+  id: string;
+  name: string;
+  target_days: number;
+  state_version: number;
+  baseline_version: number;
+  c_rev: number;
+  lambda: number;
+}
+
+export function createEmptyState(): DemoState {
+  return {
+    projects: [],
+    tasks: [],
+    dependencies: [],
+    proposals: [],
+    draftRisks: [],
+    events: [],
+    auditLogs: [],
+    anchors: [],
+  };
+}
+
+export function mapApiProjectToProject(p: ApiProject): Project {
+  const code = p.name
+    .replace(/[^A-Za-z0-9]/g, "")
+    .slice(0, 4)
+    .toUpperCase() || "PRJ";
+  return {
+    id: p.id,
+    code,
+    name: p.name,
+    description: "Projeto conectado ao Core PM (PostgreSQL 16).",
+    repository: "Não conectado",
+    targetDays: Number.isFinite(p.target_days) ? p.target_days : 0,
+    stateVersion: p.state_version ?? 1,
+    baselineVersion: p.baseline_version ?? 1,
+    cRev: Number.isFinite(p.c_rev) ? p.c_rev : 0.8,
+    lambda: Number.isFinite(p.lambda) ? p.lambda : 4,
+    lastSyncAt: "",
+    syncStatus: "SYNCED",
+    scenario: null,
+  };
+}
+
 interface DemoContextValue {
   state: DemoState;
   session: Session | null;
@@ -22,7 +67,7 @@ interface DemoContextValue {
   theme: Theme;
   runningSimulationId: string | null;
   login: (email: string, password: string, role: Role) => Promise<void>;
-  register: (name: string, email: string, password: string, role: Role) => Promise<void>;
+  register: (name: string, email: string, password: string, role?: Role) => Promise<void>;
   updateProfile: (input: { name: string; githubUsername?: string; avatarDataUrl?: string; currentPassword?: string; newPassword?: string }) => Promise<void>;
   logout: () => void;
   toggleTheme: () => void;
@@ -52,7 +97,7 @@ function touchProject(project: Project): Project {
 }
 
 export function DemoProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<DemoState>(() => createInitialDemoState());
+  const [state, setState] = useState<DemoState>(() => (isMockMode ? createInitialDemoState() : createEmptyState()));
   const [session, setSession] = useState<Session | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
@@ -71,7 +116,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
           setSession({ ...parsed, token: savedToken });
         }
       }
-      if (savedDemo) {
+      if (isMockMode && savedDemo) {
         const parsed = JSON.parse(savedDemo) as DemoState;
         if (Array.isArray(parsed.projects) && Array.isArray(parsed.tasks)) setState(parsed);
       }
@@ -83,6 +128,29 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       setHydrated(true);
     }
   }, []);
+
+  useEffect(() => {
+    if (isMockMode) return;
+    if (!session?.token) {
+      setState(createEmptyState());
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    void apiRequest<ApiProject[]>("/api/v1/projects", { signal: controller.signal })
+      .then((apiProjects) => {
+        if (cancelled) return;
+        const mapped = Array.isArray(apiProjects) ? apiProjects.map(mapApiProjectToProject) : [];
+        setState({ ...createEmptyState(), projects: mapped });
+      })
+      .catch(() => {
+        if (!cancelled) setState(createEmptyState());
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [session?.token]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -98,6 +166,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const handleUnauthorized = () => {
       setSession(null);
+      if (!isMockMode) setState(createEmptyState());
       setSessionNotice("Sua sessão expirou. Entre novamente para continuar.");
     };
     window.addEventListener("tatica:unauthorized", handleUnauthorized);
@@ -152,7 +221,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       if (!isMockMode) {
         const res = await apiRequest<{ token: string; user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string } }>("/api/v1/auth/register", {
           method: "POST",
-          body: JSON.stringify({ name: name.trim(), email, password, role }),
+          body: JSON.stringify({ name: name.trim(), email, password }),
         });
         nextSession = {
           sub: res.user.id, name: res.user.name, email: res.user.email, role: res.user.role,
@@ -160,7 +229,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         };
       } else {
         const sub = crypto.randomUUID();
-        nextSession = { sub, name: name.trim(), email, role, token: "demo.local.token" };
+        nextSession = { sub, name: name.trim(), email, role: role ?? "MANAGER", token: "demo.local.token" };
       }
       window.localStorage.setItem("tatica.jwt", nextSession.token);
       const { avatarDataUrl: _omit, ...lightSession } = nextSession;
@@ -198,9 +267,11 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       window.localStorage.removeItem("tatica.jwt");
       window.localStorage.removeItem("tatica.session");
       setSession(null);
+      if (!isMockMode) setState(createEmptyState());
     },
     toggleTheme: () => setTheme((current) => current === "light" ? "dark" : "light"),
     resetDemo: () => {
+      if (!isMockMode) return;
       const initial = createInitialDemoState();
       setState(initial);
       window.localStorage.setItem("tatica.demo", JSON.stringify(initial));

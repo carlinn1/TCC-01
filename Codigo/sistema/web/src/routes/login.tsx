@@ -7,6 +7,7 @@ import { RoleBadge, showError } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { isMockMode } from "@/lib/api-client";
 import { useDemo } from "@/lib/demo-store";
 import type { Role } from "@/lib/demo-types";
 import { cn } from "@/lib/utils";
@@ -36,7 +37,7 @@ function LoginPage() {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("MANAGER");
-  const [email, setEmail] = useState("gestor@tatica.dev");
+  const [email, setEmail] = useState(isMockMode ? "gestor@tatica.dev" : "");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -48,7 +49,7 @@ function LoginPage() {
 
   const selectRole = (nextRole: Role) => {
     setRole(nextRole);
-    if (mode === "login") {
+    if (isMockMode && mode === "login") {
       setEmail(profiles.find((profile) => profile.role === nextRole)?.email ?? "gestor@tatica.dev");
     }
   };
@@ -58,7 +59,7 @@ function LoginPage() {
     setLoading(true);
     try {
       if (mode === "register") {
-        await register(name, email, password, role);
+        await register(name, email, password, isMockMode ? role : undefined);
       } else {
         await login(email, password, role);
       }
@@ -87,20 +88,22 @@ function LoginPage() {
       <main className="flex min-h-screen items-center justify-center p-5 sm:p-10">
         <div className="w-full max-w-[440px]">
           <div className="mb-10 flex items-center justify-between"><div className="lg:hidden"><Logo /></div><div className="hidden lg:block"><LogoMark className="h-10 w-10" /></div><Button variant="ghost" size="sm" onClick={toggleTheme}>{theme === "light" ? "Modo escuro" : "Modo claro"}</Button></div>
-          <div className="mb-7"><div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-primary">Ambiente de demonstração</div><h2 className="mt-2 text-3xl font-semibold tracking-[-0.04em]">Bem-vindo ao Tática</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">Escolha um perfil para explorar as permissões e os fluxos de governança.</p></div>
-          {(sessionNotice || search.reason === "session") && <div className="mb-5 rounded-lg border border-warning/30 bg-warning-soft p-3 text-xs leading-5 text-warning" role="alert">{sessionNotice ?? "Entre com um perfil demo para acessar o workspace."}</div>}
+          <div className="mb-7"><div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-primary">{isMockMode ? "Ambiente de demonstração" : "Acesso governado"}</div><h2 className="mt-2 text-3xl font-semibold tracking-[-0.04em]">Bem-vindo ao Tática</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">{isMockMode ? "Escolha um perfil para explorar as permissões e os fluxos de governança." : "Entre com sua conta ou crie um novo acesso ao workspace."}</p></div>
+          {(sessionNotice || search.reason === "session") && <div className="mb-5 rounded-lg border border-warning/30 bg-warning-soft p-3 text-xs leading-5 text-warning" role="alert">{sessionNotice ?? (isMockMode ? "Entre com um perfil demo para acessar o workspace." : "Faça login para acessar o workspace.")}</div>}
           <div className="mb-6 flex gap-2 rounded-lg bg-secondary/60 p-1">
             <button type="button" onClick={() => setMode("login")} className={cn("flex-1 rounded-md py-1.5 text-xs font-medium transition-colors", mode === "login" ? "bg-card shadow-xs" : "text-muted-foreground")}>Entrar</button>
             <button type="button" onClick={() => setMode("register")} className={cn("flex-1 rounded-md py-1.5 text-xs font-medium transition-colors", mode === "register" ? "bg-card shadow-xs" : "text-muted-foreground")}>Criar conta</button>
           </div>
-          <div className="mb-6 grid gap-2">
-            {profiles.map((profile) => (
-              <button key={profile.role} type="button" aria-pressed={role === profile.role} onClick={() => selectRole(profile.role)} className={cn("flex items-center gap-3 rounded-xl border p-3 text-left transition-colors", role === profile.role ? "border-primary bg-accent/55" : "bg-card hover:bg-secondary/60")}>
-                <div className={cn("grid h-9 w-9 place-items-center rounded-full text-xs font-semibold", role === profile.role ? "bg-primary text-primary-foreground" : "bg-secondary")}>{profile.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</div>
-                <div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">{mode === "register" ? profile.role : profile.name}</span><RoleBadge role={profile.role} /></div><div className="mt-1 text-[11px] text-muted-foreground">{profile.detail}</div></div>
-              </button>
-            ))}
-          </div>
+          {isMockMode ? (
+            <div className="mb-6 grid gap-2">
+              {profiles.map((profile) => (
+                <button key={profile.role} type="button" aria-pressed={role === profile.role} onClick={() => selectRole(profile.role)} className={cn("flex items-center gap-3 rounded-xl border p-3 text-left transition-colors", role === profile.role ? "border-primary bg-accent/55" : "bg-card hover:bg-secondary/60")}>
+                  <div className={cn("grid h-9 w-9 place-items-center rounded-full text-xs font-semibold", role === profile.role ? "bg-primary text-primary-foreground" : "bg-secondary")}>{profile.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</div>
+                  <div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">{mode === "register" ? profile.role : profile.name}</span><RoleBadge role={profile.role} /></div><div className="mt-1 text-[11px] text-muted-foreground">{profile.detail}</div></div>
+                </button>
+              ))}
+            </div>
+          ) : null}
           <form onSubmit={submit} className="space-y-4">
             {mode === "register" && (
               <div className="space-y-2"><Label htmlFor={`${id}-name`}>Nome completo</Label><Input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} required maxLength={120} className="h-10" /></div>
@@ -109,7 +112,7 @@ function LoginPage() {
             <div className="space-y-2"><Label htmlFor={`${id}-password`}>Senha {mode === "register" ? "(mín. 8 caracteres)" : ""}</Label><div className="relative"><Input id={`${id}-password`} type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === "register" ? "new-password" : "current-password"} required className="h-10 pr-10 font-mono" /><button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">{showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></div></div>
             <Button type="submit" size="lg" className="w-full" disabled={loading}>{loading ? "Validando…" : mode === "register" ? "Criar conta e entrar" : "Entrar no workspace"}{!loading && <ArrowRight />}</Button>
           </form>
-          <div className="mt-5 flex items-start gap-2 rounded-lg bg-secondary/60 p-3 text-[10px] leading-4 text-muted-foreground"><LockKeyhole className="mt-0.5 h-3.5 w-3.5 shrink-0" />Demonstração local: use a senha preenchida demo1234. Nenhuma credencial é enviada a um servidor.</div>
+          <div className="mt-5 flex items-start gap-2 rounded-lg bg-secondary/60 p-3 text-[10px] leading-4 text-muted-foreground"><LockKeyhole className="mt-0.5 h-3.5 w-3.5 shrink-0" />{isMockMode ? "Demonstração local: use a senha preenchida demo1234. Nenhuma credencial é enviada a um servidor." : "Autenticação JWT HS256 conectada ao servidor Core PM (PostgreSQL 16)."}</div>
         </div>
       </main>
     </div>

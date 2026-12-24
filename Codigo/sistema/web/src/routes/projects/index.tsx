@@ -3,6 +3,7 @@ import { ArrowUpRight, CheckCircle2, Clock3, FolderKanban, ShieldCheck } from "l
 import { AppShell } from "@/components/app-shell";
 import { PageHeader, PermissionHint, ProposalStatusBadge } from "@/components/common";
 import { NewProjectDialog } from "@/components/project-dialogs";
+import { isMockMode } from "@/lib/api-client";
 import { useDemo } from "@/lib/demo-store";
 import { formatNumber } from "@/lib/format";
 import { can } from "@/lib/governance";
@@ -29,7 +30,23 @@ function ProjectsPage() {
         <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between text-xs text-muted-foreground">Dentro da meta P85<CheckCircle2 className="h-4 w-4 text-success" /></div><div className="mt-3 font-mono text-2xl font-semibold">{onTarget}<span className="text-sm text-muted-foreground"> / {state.projects.length}</span></div><div className="mt-1 text-[11px] text-muted-foreground">probabilidade de entrega ≥ 85%</div></div>
         <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between text-xs text-muted-foreground">Aguardando gestor<Clock3 className="h-4 w-4 text-warning" /></div><div className="mt-3 font-mono text-2xl font-semibold">{pending}</div><div className="mt-1 text-[11px] text-muted-foreground">propostas Categoria 2</div></div>
       </section>
-      {!can(session?.role ?? null, "CREATE_PROJECT") && <div className="mb-4 rounded-lg border bg-secondary/50 px-4 py-3"><PermissionHint>Seu perfil pode consultar projetos; apenas MANAGER cria novos projetos.</PermissionHint></div>}
+      {state.projects.length > 0 && !can(session?.role ?? null, "CREATE_PROJECT") && <div className="mb-4 rounded-lg border bg-secondary/50 px-4 py-3"><PermissionHint>Seu perfil pode consultar projetos; apenas MANAGER cria novos projetos.</PermissionHint></div>}
+      {state.projects.length === 0 ? (
+        <section className="rounded-xl border border-dashed bg-card p-10 text-center" aria-label="Workspace vazio">
+          <FolderKanban className="mx-auto h-10 w-10 text-primary/70" />
+          <h2 className="mt-4 text-lg font-semibold tracking-[-0.02em]">Sua conta está zerada</h2>
+          <p className="mx-auto mt-2 max-w-md text-xs leading-5 text-muted-foreground">
+            Conecte sua conta GitHub no perfil para importar repositórios reais e derivar automaticamente seu papel (Gestor, Desenvolvedor ou Auditor) em cada projeto.
+          </p>
+          <div className="mt-6 flex items-center justify-center gap-3">
+            <Link to="/profile" className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground hover:bg-primary/90">
+              Conectar GitHub no Perfil
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
+            {isMockMode && <NewProjectDialog />}
+          </div>
+        </section>
+      ) : (
       <section className="grid gap-4 xl:grid-cols-2" aria-label="Lista de projetos">
         {state.projects.map((project) => {
           const scenario = project.scenario;
@@ -51,6 +68,7 @@ function ProjectsPage() {
           );
         })}
       </section>
+      )}
     </AppShell>
   );
 }

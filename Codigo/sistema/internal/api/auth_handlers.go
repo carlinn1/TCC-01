@@ -31,10 +31,9 @@ type UserStore interface {
 }
 
 type registerReq struct {
-	Name     string    `json:"name"`
-	Email    string    `json:"email"`
-	Password string    `json:"password"`
-	Role     auth.Role `json:"role"`
+	Name     string `json:"name"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
 type loginReq struct {
@@ -78,16 +77,14 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "name must have 1..120 characters")
 		return
 	}
-	role := req.Role
-	if role == "" {
-		role = auth.RoleManager
-	}
+	// GF-01 (CWE-269): new accounts always start with minimal global role (AUDITOR);
+	// project-scoped roles (MANAGER/DEVELOPER/AUDITOR) are granted per project via project_members / GitHub permissions.
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	user, err := s.users.CreateUser(r.Context(), storage.UserRecord{Name: name, Email: email, PasswordHash: hash, Role: role})
+	user, err := s.users.CreateUser(r.Context(), storage.UserRecord{Name: name, Email: email, PasswordHash: hash, Role: auth.RoleAuditor})
 	if errors.Is(err, storage.ErrConflict) {
 		writeErr(w, http.StatusConflict, "email already registered")
 		return

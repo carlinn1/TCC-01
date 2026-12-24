@@ -11,8 +11,8 @@ import (
 func TestWorkspaceEndpointsEnforceMemberIsolationAntiIDOR(t *testing.T) {
 	srv, _, _ := setupTestServer(t)
 
-	regA := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"UserA","email":"a@unb.br","password":"password123","role":"MANAGER"}`})
-	regB := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"UserB","email":"b@unb.br","password":"password123","role":"MANAGER"}`})
+	regA := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"UserA","email":"a@unb.br","password":"password123"}`})
+	regB := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"UserB","email":"b@unb.br","password":"password123"}`})
 	var sessA, sessB struct{ Token string `json:"token"` }
 	_ = json.Unmarshal(regA.Body.Bytes(), &sessA)
 	_ = json.Unmarshal(regB.Body.Bytes(), &sessB)

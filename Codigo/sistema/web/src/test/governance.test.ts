@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createEmptyState, mapApiProjectToProject } from "@/lib/demo-store";
 import { createInitialDemoState } from "@/lib/demo-data";
 import { approvalBlockReason, can, isDraftExpired, requiresDoubleConfirmation, validatePert, wouldCreateCycle } from "@/lib/governance";
 
@@ -74,5 +75,34 @@ describe("Expiração de rascunhos", () => {
     expect(isDraftExpired(40, 45, "2026-12-30T00:00:00Z", Date.parse("2026-12-24T00:00:00Z"))).toBe(false);
     expect(isDraftExpired(40, 46, "2026-12-30T00:00:00Z", Date.parse("2026-12-24T00:00:00Z"))).toBe(true);
     expect(isDraftExpired(40, 42, "2026-12-23T00:00:00Z", Date.parse("2026-12-24T00:00:00Z"))).toBe(true);
+  });
+});
+
+describe("Workspace real sem mocks (Onda M6)", () => {
+  it("createEmptyState inicializa todas as coleções vazias", () => {
+    const empty = createEmptyState();
+    expect(empty.projects).toEqual([]);
+    expect(empty.tasks).toEqual([]);
+    expect(empty.events).toEqual([]);
+    expect(empty.anchors).toEqual([]);
+  });
+
+  it("mapApiProjectToProject converte snake_case da API para camelCase com defaults seguros", () => {
+    const mapped = mapApiProjectToProject({
+      id: "p-real-1",
+      name: "TCC-01",
+      target_days: 20,
+      state_version: 3,
+      baseline_version: 2,
+      c_rev: 0.85,
+      lambda: 4,
+    });
+    expect(mapped.id).toBe("p-real-1");
+    expect(mapped.code).toBe("TCC0");
+    expect(mapped.targetDays).toBe(20);
+    expect(mapped.stateVersion).toBe(3);
+    expect(mapped.baselineVersion).toBe(2);
+    expect(mapped.cRev.toFixed(2)).toBe("0.85");
+    expect(mapped.scenario).toBeNull();
   });
 });

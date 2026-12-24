@@ -11,7 +11,13 @@ import (
 func TestRegisterLoginCaseInsensitiveAndNoPasswordLeak(t *testing.T) {
 	srv, _, _ := setupTestServer(t)
 
-	rec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"Alice","email":"  Alice@UnB.br ","password":"strongPassword123","role":"MANAGER"}`})
+	// GF-01 (CWE-269): sending role during public registration must be rejected with 400
+	esc := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"Hack","email":"hack@unb.br","password":"strongPassword123","role":"MANAGER"}`})
+	if esc.Code != http.StatusBadRequest {
+		t.Fatalf("GF-01 CWE-269 violation: expected 400 when role is supplied on register, got %d", esc.Code)
+	}
+
+	rec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"Alice","email":"  Alice@UnB.br ","password":"strongPassword123"}`})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -20,7 +26,7 @@ func TestRegisterLoginCaseInsensitiveAndNoPasswordLeak(t *testing.T) {
 	}
 
 	// Duplicate case-insensitive email -> 409 (GF-03)
-	dup := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"Alice2","email":"alice@unb.br","password":"strongPassword123","role":"MANAGER"}`})
+	dup := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"Alice2","email":"alice@unb.br","password":"strongPassword123"}`})
 	if dup.Code != http.StatusConflict {
 		t.Fatalf("expected 409 on duplicate case-insensitive email, got %d", dup.Code)
 	}
@@ -36,8 +42,8 @@ func TestRegisterLoginCaseInsensitiveAndNoPasswordLeak(t *testing.T) {
 func TestProfileUpdateMassAssignmentAvatarAndIDOR(t *testing.T) {
 	srv, _, _ := setupTestServer(t)
 
-	regA := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"MgrA","email":"mgra@unb.br","password":"strongPassword123","role":"MANAGER"}`})
-	regB := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"MgrB","email":"mgrb@unb.br","password":"strongPassword123","role":"MANAGER"}`})
+	regA := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"MgrA","email":"mgra@unb.br","password":"strongPassword123"}`})
+	regB := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"MgrB","email":"mgrb@unb.br","password":"strongPassword123"}`})
 	var sessA, sessB struct{ Token string `json:"token"` }
 	_ = json.Unmarshal(regA.Body.Bytes(), &sessA)
 	_ = json.Unmarshal(regB.Body.Bytes(), &sessB)
