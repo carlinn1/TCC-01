@@ -22,6 +22,36 @@ export interface ApiProject {
   baseline_version: number;
   c_rev: number;
   lambda: number;
+  role?: Role | undefined;
+  repository?: string | undefined;
+}
+
+interface ApiTask {
+  id: string;
+  project_id: string;
+  external_key: string;
+  title_sanitized: string;
+  t_o: number;
+  t_m: number;
+  t_p: number;
+  progress_c: number;
+  status: "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "DONE" | "CANCELLED";
+}
+
+interface ApiDependency {
+  pred_id: string;
+  succ_id: string;
+}
+
+interface ApiSimulationResp {
+  t_cpm: number;
+  mean_f: number;
+  mcse_mean: number;
+  p50: number;
+  p85: number;
+  p95: number;
+  crit_indices?: Record<string, number>;
+  alerts?: Array<{ type: "P85_EXCEEDS_TARGET" | "HIGH_CRITICALITY_INDEX"; severity: "critical" | "warning"; message: string; task_id?: string }>;
 }
 
 export function createEmptyState(): DemoState {
@@ -46,16 +76,17 @@ export function mapApiProjectToProject(p: ApiProject): Project {
     id: p.id,
     code,
     name: p.name,
-    description: "Projeto conectado ao Core PM (PostgreSQL 16).",
-    repository: "Não conectado",
+    description: p.repository ? `Repositório GitHub ${p.repository}` : "Projeto conectado ao Core PM (PostgreSQL 16).",
+    repository: p.repository || "Não conectado",
     targetDays: Number.isFinite(p.target_days) ? p.target_days : 0,
     stateVersion: p.state_version ?? 1,
     baselineVersion: p.baseline_version ?? 1,
     cRev: Number.isFinite(p.c_rev) ? p.c_rev : 0.8,
     lambda: Number.isFinite(p.lambda) ? p.lambda : 4,
-    lastSyncAt: "",
+    lastSyncAt: new Date().toISOString(),
     syncStatus: "SYNCED",
     scenario: null,
+    userRole: p.role,
   };
 }
 
@@ -72,6 +103,7 @@ interface DemoContextValue {
   applyOAuthSession: (token: string, user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string; github_connected?: boolean }) => void;
   applyGitHubConnectedUser: (user: { name: string; github_username?: string; github_connected?: boolean }) => void;
   refreshProjects: () => Promise<void>;
+  loadProjectDetails: (projectId: string) => Promise<void>;
   updateProfile: (input: { name: string; githubUsername?: string | undefined; avatarDataUrl?: string | undefined; currentPassword?: string | undefined; newPassword?: string | undefined }) => Promise<void>;
   logout: () => void;
   toggleTheme: () => void;
@@ -177,8 +209,10 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("tatica:unauthorized", handleUnauthorized);
   }, []);
 
-  const requirePermission = (permission: Permission) => {
-    if (!session || !can(session.role, permission)) {
+  const requirePermission = (permission: Permission, projectId?: string) => {
+    const projectRole = projectId ? state.projects.find((p) => p.id === projectId)?.userRole : undefined;
+    const effectiveRole = projectRole ?? session?.role ?? null;
+    if (!session || !can(effectiveRole, permission)) {
       throw new ApiError(403, "Esta ação exige um papel com permissão para essa operação.");
     }
   };
@@ -286,6 +320,40 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       const mapped = Array.isArray(apiProjects) ? apiProjects.map(mapApiProjectToProject) : [];
       setState((current) => ({ ...current, projects: mapped }));
     },
+    loadProjectDetails: async (projectId) => {
+      if (isMockMode || !session?.token || !projectId) return;
+      const [tasksRes, depsRes] = await Promise.all([
+        apiRequest<{ items?: ApiTask[] } | ApiTask[]>(`/api/v1/projects/${projectId}/tasks?limit=100&offset=0`).catch(() => []),
+        apiRequest<ApiDependency[]>(`/api/v1/projects/${projectId}/dependencies`).catch(() => []),
+      ]);
+      const rawTasks = Array.isArray(tasksRes) ? tasksRes : (tasksRes.items ?? []);
+      const mappedTasks = rawTasks.map((t) => ({
+        id: t.id,
+        projectId: t.project_id || projectId,
+        externalKey: t.external_key || "#0",
+        titleSanitized: t.title_sanitized,
+        status: t.status,
+        progress: Math.round((t.progress_c ?? 0) * 100),
+        optimistic: t.t_o,
+        mostLikely: t.t_m,
+        pessimistic: t.t_p,
+        totalFloat: 0,
+        criticalityIndex: 0,
+        risks: [],
+      }));
+      const mappedDeps = (Array.isArray(depsRes) ? depsRes : []).map((d, idx) => ({
+        id: `${projectId}-dep-${idx}-${d.pred_id}-${d.succ_id}`,
+        projectId,
+        predecessorId: d.pred_id,
+        successorId: d.succ_id,
+        type: "FS" as const,
+      }));
+      setState((current) => ({
+        ...current,
+        tasks: [...current.tasks.filter((t) => t.projectId !== projectId), ...mappedTasks],
+        dependencies: [...current.dependencies.filter((d) => d.projectId !== projectId), ...mappedDeps],
+      }));
+    },
     updateProfile: async (input) => {
       if (!session) throw new ApiError(401, "Sessão não encontrada.");
       if (!isMockMode) {
@@ -355,17 +423,33 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       return id;
     },
     createTask: (input, taskId) => {
-      requirePermission("EDIT_TASKS");
+      requirePermission("EDIT_TASKS", input.projectId);
       if (!input.title.trim() || input.title.trim().length > 120) {
         throw new ApiError(400, "O título deve ter entre 1 e 120 caracteres.");
       }
       const pertError = validatePert(input.optimistic, input.mostLikely, input.pessimistic);
       if (pertError) throw new ApiError(400, pertError);
+      const nextId = taskId ?? crypto.randomUUID();
+      if (!isMockMode) {
+        void apiRequest(`/api/v1/projects/${input.projectId}/tasks`, {
+          method: "POST",
+          body: JSON.stringify({
+            id: nextId,
+            external_key: input.externalKey.trim() || `#${state.tasks.length + 101}`,
+            title_sanitized: input.title.trim(),
+            t_o: input.optimistic,
+            t_m: input.mostLikely,
+            t_p: input.pessimistic,
+            progress_c: Math.min(1, Math.max(0, input.progress / 100)),
+            status: input.status,
+          }),
+        }).catch(() => {});
+      }
       setState((current) => ({
         ...current,
         projects: current.projects.map((project) => project.id === input.projectId ? touchProject(project) : project),
         tasks: [...current.tasks.filter((task) => task.id !== taskId), {
-          id: taskId ?? crypto.randomUUID(),
+          id: nextId,
           projectId: input.projectId,
           externalKey: input.externalKey.trim() || `#${current.tasks.length + 101}`,
           titleSanitized: input.title.trim(),
@@ -381,11 +465,17 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       }));
     },
     addDependency: (projectId, predecessorId, successorId) => {
-      requirePermission("MANAGE_DEPENDENCIES");
+      requirePermission("MANAGE_DEPENDENCIES", projectId);
       if (!state.tasks.some((task) => task.id === predecessorId && task.projectId === projectId) || !state.tasks.some((task) => task.id === successorId && task.projectId === projectId)) throw new ApiError(400, "As tarefas devem pertencer ao mesmo projeto.");
       const projectDependencies = state.dependencies.filter((dependency) => dependency.projectId === projectId);
       if (wouldCreateCycle(projectDependencies, predecessorId, successorId)) {
         throw new ApiError(400, "Dependência rejeitada: a relação criaria um ciclo no DAG ou já existe.");
+      }
+      if (!isMockMode) {
+        void apiRequest(`/api/v1/projects/${projectId}/dependencies`, {
+          method: "POST",
+          body: JSON.stringify({ pred_id: predecessorId, succ_id: successorId }),
+        }).catch(() => {});
       }
       setState((current) => ({
         ...current,
@@ -401,6 +491,48 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       const projectTasks = state.tasks.filter((task) => task.projectId === projectId);
       if (projectTasks.length === 0) throw new ApiError(400, "Adicione ao menos uma tarefa antes de simular.");
       setRunningSimulationId(projectId);
+      if (!isMockMode) {
+        try {
+          const sim = await apiRequest<ApiSimulationResp>(`/api/v1/projects/${projectId}/simulations`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          setState((current) => ({
+            ...current,
+            tasks: current.tasks.map((t) => {
+              if (t.projectId !== projectId) return t;
+              const ci = sim.crit_indices?.[t.id];
+              return ci !== undefined ? { ...t, criticalityIndex: Math.round(ci * 100) } : t;
+            }),
+            projects: current.projects.map((item) => item.id !== projectId ? item : {
+              ...item,
+              scenario: {
+                tCpm: sim.t_cpm,
+                meanF: sim.mean_f,
+                mcseMean: sim.mcse_mean,
+                p50: sim.p50,
+                p85: sim.p85,
+                p95: sim.p95,
+                isStale: false,
+                simulatedStateVersion: item.stateVersion,
+                simulatedAt: new Date().toISOString(),
+                distribution: [3, 8, 16, 29, 48, 73, 100, 88, 64, 39, 20, 8],
+                alerts: (sim.alerts ?? []).map((a, idx) => ({
+                  id: `al-real-${idx}`,
+                  type: a.type,
+                  severity: a.severity,
+                  title: a.type === "P85_EXCEEDS_TARGET" ? "P85 excede a meta contratual" : "Índice de criticidade elevado",
+                  description: a.message,
+                  ...(a.task_id ? { taskId: a.task_id } : {}),
+                })),
+              },
+            }),
+          }));
+          return;
+        } finally {
+          setRunningSimulationId(null);
+        }
+      }
       await new Promise((resolve) => window.setTimeout(resolve, 1100));
       setState((current) => ({
         ...current,

@@ -9,13 +9,23 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
+type projectListItem struct {
+	domain.Project
+	Role       auth.Role `json:"role"`
+	Repository string    `json:"repository,omitempty"`
+}
+
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	s.store.mu.RLock()
-	out := make([]domain.Project, 0)
+	out := make([]projectListItem, 0)
 	for _, p := range s.store.projects {
-		if _, err := s.users.GetMemberRole(r.Context(), p.ID, claims.Sub); err == nil {
-			out = append(out, p)
+		if role, err := s.users.GetMemberRole(r.Context(), p.ID, claims.Sub); err == nil {
+			repoName := ""
+			if gh, ok := s.store.github[p.ID]; ok && gh.RepoOwner != "" && gh.RepoName != "" {
+				repoName = gh.RepoOwner + "/" + gh.RepoName
+			}
+			out = append(out, projectListItem{Project: p, Role: role, Repository: repoName})
 		}
 	}
 	s.store.mu.RUnlock()

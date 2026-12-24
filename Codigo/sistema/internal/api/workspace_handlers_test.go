@@ -19,12 +19,12 @@ func TestWorkspaceEndpointsEnforceMemberIsolationAntiIDOR(t *testing.T) {
 
 	doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects", sessA.Token, `{"id":"pA","name":"Projeto A","target_days":12}`})
 
-	// UserA sees Projeto A; UserB sees empty list
+	// UserA sees Projeto A with project-scoped MANAGER role; UserB sees empty list
 	listA := doJSON(srv, jsonReq{http.MethodGet, "/api/v1/projects", sessA.Token, ""})
-	var projsA []domain.Project
+	var projsA []projectListItem
 	_ = json.Unmarshal(listA.Body.Bytes(), &projsA)
-	if len(projsA) != 1 || projsA[0].ID != "pA" {
-		t.Fatalf("expected UserA to see pA, got %+v", projsA)
+	if len(projsA) != 1 || projsA[0].ID != "pA" || projsA[0].Role != "MANAGER" {
+		t.Fatalf("expected UserA to see pA as MANAGER, got %+v", projsA)
 	}
 
 	listB := doJSON(srv, jsonReq{http.MethodGet, "/api/v1/projects", sessB.Token, ""})

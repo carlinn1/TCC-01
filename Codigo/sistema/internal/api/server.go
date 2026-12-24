@@ -70,7 +70,6 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 		mux: http.NewServeMux(),
 	}
 	anyRole := verifier.RequireRoles(auth.RoleManager, auth.RoleDeveloper, auth.RoleAuditor)
-	mgrOnly := verifier.RequireRoles(auth.RoleManager)
 
 	s.mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
@@ -94,7 +93,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("GET /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleListTasks)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleCreateTask)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleListDependencies)))
-	s.mux.Handle("POST /api/v1/projects/{projectID}/dependencies", mgrOnly(http.HandlerFunc(s.handleAddDependency)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleAddDependency)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/simulations", anyRole(http.HandlerFunc(s.handleRunSimulation)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/audit-logs", anyRole(http.HandlerFunc(s.handleListAuditLogs)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/audit-anchors", anyRole(http.HandlerFunc(s.handleListAuditAnchors)))
@@ -163,6 +162,16 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAddDependency(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	if memberRole, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err == nil {
+		if memberRole != auth.RoleManager {
+			writeErr(w, http.StatusForbidden, "manager role required on this project")
+			return
+		}
+	} else if claims.Role != auth.RoleManager {
+		writeErr(w, http.StatusForbidden, "manager role required")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
 	var dep domain.Dependency
 	if err := json.NewDecoder(r.Body).Decode(&dep); err != nil {
