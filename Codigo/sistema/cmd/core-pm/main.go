@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"net/http"
 	"os"
@@ -11,34 +10,36 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/carlinn1/tcc-sistema/internal/api"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
+	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
-const strictCSP = "default-src 'self'; script-src 'self'; object-src 'none'"
-
-type loginReq struct {
-	Email string    `json:"email"`
-	Role  auth.Role `json:"role"`
-}
+// GF-05: allow data: exclusively for img-src (avatars) while keeping script-src 'self' and object-src 'none'.
+const strictCSP = "default-src 'self'; script-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 func main() {
 	port := envOrDefault("PORT", "8080")
-	jwtSecret := envOrDefault("JWT_SECRET", "dev-local-jwt-secret-change-in-prod")
 	allowedOrigin := envOrDefault("CORS_ORIGIN", "http://localhost:3000")
+	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	jwtSecret := resolveJWTSecret(dbURL)
 
 	verifier, err := auth.NewVerifier(jwtSecret)
 	if err != nil {
-		log.Fatalf("init jwt verifier: %v", err)
+		log.Fatalf("[core-pm] init jwt verifier: %v", err)
 	}
-	apiSrv := api.NewServer(api.NewStore(), verifier)
 
+	userStore, cleanup := initUserStore(dbURL)
+	defer cleanup()
+
+	apiSrv := api.NewServerWithUsers(api.NewStore(), userStore, verifier)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"core-pm"}`))
 	})
-	mux.HandleFunc("POST /api/v1/auth/login", handleLogin(verifier))
 	mux.Handle("/", apiSrv)
 
 	srv := &http.Server{
@@ -49,32 +50,44 @@ func main() {
 	serveWithGracefulShutdown(srv, "core-pm")
 }
 
-func handleLogin(verifier *auth.Verifier) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, api.MaxRequestBodyBytes)
-		var req loginReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Email) == "" {
-			http.Error(w, `{"message":"invalid login payload"}`, http.StatusBadRequest)
-			return
-		}
-		if req.Role == "" {
-			req.Role = auth.RoleManager
-		}
-		token, err := verifier.SignHS256(auth.Claims{
-			Sub:  strings.TrimSpace(req.Email),
-			Role: req.Role,
-			Exp:  time.Now().Add(12 * time.Hour).Unix(),
-		})
-		if err != nil {
-			http.Error(w, `{"message":"invalid role"}`, http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"token": token,
-			"user":  map[string]any{"sub": req.Email, "role": req.Role},
-		})
+func resolveJWTSecret(dbURL string) string {
+	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
+	if dbURL != "" && len(secret) < 32 {
+		log.Fatal("[core-pm] JWT_SECRET must be >= 32 bytes when DATABASE_URL is configured (GF-07)")
 	}
+	if secret == "" {
+		return "dev-local-jwt-secret-change-in-prod-32bytes"
+	}
+	return secret
+}
+
+func initUserStore(dbURL string) (api.UserStore, func()) {
+	if dbURL == "" {
+		log.Println("[core-pm] DATABASE_URL not set; using in-memory UserStore")
+		return api.NewMemoryUserStore(), func() {}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		log.Fatalf("[core-pm] pgxpool.New failed: %v", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		log.Fatalf("[core-pm] postgres ping failed: %v", err)
+	}
+	adapter, err := storage.NewPgxAdapter(pool)
+	if err != nil {
+		pool.Close()
+		log.Fatalf("[core-pm] pgx adapter failed: %v", err)
+	}
+	repo, err := storage.NewPostgresRepository(adapter)
+	if err != nil {
+		pool.Close()
+		log.Fatalf("[core-pm] postgres repository failed: %v", err)
+	}
+	log.Println("[core-pm] connected to PostgreSQL 16 via pgxpool")
+	return repo, pool.Close
 }
 
 func withSecurityAndCORS(next http.Handler, allowedOrigin string) http.Handler {

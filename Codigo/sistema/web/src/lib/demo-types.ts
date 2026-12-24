@@ -13,6 +13,8 @@ export interface Session {
   email: string;
   role: Role;
   token: string;
+  avatarDataUrl?: string;
+  githubUsername?: string;
 }
 
 export interface ScenarioAlert {

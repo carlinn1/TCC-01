@@ -25,10 +25,14 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   });
 
   if (response.status === 401) {
-    window.localStorage.removeItem("tatica.jwt");
-    window.localStorage.removeItem("tatica.session");
-    window.dispatchEvent(new CustomEvent("tatica:unauthorized"));
-    throw new ApiError(401, "Sua sessão expirou. Entre novamente.");
+    const isCredentialCall = path.startsWith("/api/v1/auth/login") || path.startsWith("/api/v1/auth/register") || (path === "/api/v1/users/me" && init.method === "PATCH");
+    const body = await response.json().catch(() => null) as { message?: string } | null;
+    if (!isCredentialCall) {
+      window.localStorage.removeItem("tatica.jwt");
+      window.localStorage.removeItem("tatica.session");
+      window.dispatchEvent(new CustomEvent("tatica:unauthorized"));
+    }
+    throw new ApiError(401, body?.message ?? "Sua sessão expirou. Entre novamente.");
   }
   if (response.status === 403) {
     throw new ApiError(403, "Esta ação exige o papel MANAGER.");

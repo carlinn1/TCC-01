@@ -22,6 +22,8 @@ interface DemoContextValue {
   theme: Theme;
   runningSimulationId: string | null;
   login: (email: string, password: string, role: Role) => Promise<void>;
+  register: (name: string, email: string, password: string, role: Role) => Promise<void>;
+  updateProfile: (input: { name: string; githubUsername?: string; avatarDataUrl?: string; currentPassword?: string; newPassword?: string }) => Promise<void>;
   logout: () => void;
   toggleTheme: () => void;
   resetDemo: () => void;
@@ -116,39 +118,81 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     theme,
     runningSimulationId,
     login: async (email, password, role) => {
-      await new Promise((resolve) => window.setTimeout(resolve, 450));
       if (!email.includes("@")) throw new ApiError(400, "Informe um e-mail válido.");
       if (password.length < 4) throw new ApiError(400, "A senha deve ter pelo menos 4 caracteres.");
-      const names: Record<Role, string> = {
-        MANAGER: "Marina Costa",
-        DEVELOPER: "Lucas Almeida",
-        AUDITOR: "Beatriz Reis",
-      };
-      let token: string;
-      let sub = `usr_${role.toLowerCase()}_01`;
+      let nextSession: Session;
       if (!isMockMode) {
-        const res = await apiRequest<{ token: string; user: { sub: string; role: Role } }>("/api/v1/auth/login", {
+        const res = await apiRequest<{ token: string; user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string } }>("/api/v1/auth/login", {
           method: "POST",
-          body: JSON.stringify({ email, role }),
+          body: JSON.stringify({ email, password }),
         });
-        token = res.token;
-        sub = res.user.sub;
+        nextSession = {
+          sub: res.user.id, name: res.user.name, email: res.user.email, role: res.user.role,
+          token: res.token, avatarDataUrl: res.user.avatar_data_url, githubUsername: res.user.github_username,
+        };
       } else {
+        const names: Record<Role, string> = { MANAGER: "Marina Costa", DEVELOPER: "Lucas Almeida", AUDITOR: "Beatriz Reis" };
+        const sub = `usr_${role.toLowerCase()}_01`;
         const header = window.btoa(JSON.stringify({ alg: "HS256", typ: "JWT" }));
         const payload = window.btoa(JSON.stringify({ sub, role, exp: 9999999999 }));
-        token = `${header}.${payload}.demo_signature`;
+        nextSession = { sub, name: names[role], email, role, token: `${header}.${payload}.demo_signature` };
       }
-      const nextSession: Session = {
-        sub,
-        name: names[role],
-        email,
-        role,
-        token,
-      };
-      window.localStorage.setItem("tatica.jwt", token);
-      window.localStorage.setItem("tatica.session", JSON.stringify(nextSession));
+      window.localStorage.setItem("tatica.jwt", nextSession.token);
+      // GF-09: never store large base64 avatarDataUrl in localStorage
+      const { avatarDataUrl: _omit, ...lightSession } = nextSession;
+      window.localStorage.setItem("tatica.session", JSON.stringify(lightSession));
       setSession(nextSession);
       setSessionNotice(null);
+    },
+    register: async (name, email, password, role) => {
+      if (!name.trim()) throw new ApiError(400, "Informe seu nome.");
+      if (!email.includes("@")) throw new ApiError(400, "Informe um e-mail válido.");
+      if (password.length < 8) throw new ApiError(400, "A senha deve ter pelo menos 8 caracteres.");
+      let nextSession: Session;
+      if (!isMockMode) {
+        const res = await apiRequest<{ token: string; user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string } }>("/api/v1/auth/register", {
+          method: "POST",
+          body: JSON.stringify({ name: name.trim(), email, password, role }),
+        });
+        nextSession = {
+          sub: res.user.id, name: res.user.name, email: res.user.email, role: res.user.role,
+          token: res.token, avatarDataUrl: res.user.avatar_data_url, githubUsername: res.user.github_username,
+        };
+      } else {
+        const sub = crypto.randomUUID();
+        nextSession = { sub, name: name.trim(), email, role, token: "demo.local.token" };
+      }
+      window.localStorage.setItem("tatica.jwt", nextSession.token);
+      const { avatarDataUrl: _omit, ...lightSession } = nextSession;
+      window.localStorage.setItem("tatica.session", JSON.stringify(lightSession));
+      setSession(nextSession);
+      setSessionNotice(null);
+    },
+    updateProfile: async (input) => {
+      if (!session) throw new ApiError(401, "Sessão não encontrada.");
+      if (!isMockMode) {
+        const res = await apiRequest<{ id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string }>("/api/v1/users/me", {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: input.name,
+            github_username: input.githubUsername ?? "",
+            avatar_data_url: input.avatarDataUrl,
+            current_password: input.currentPassword ?? "",
+            new_password: input.newPassword ?? "",
+          }),
+        });
+        const next: Session = {
+          ...session, name: res.name, avatarDataUrl: res.avatar_data_url, githubUsername: res.github_username,
+        };
+        const { avatarDataUrl: _omit, ...light } = next;
+        window.localStorage.setItem("tatica.session", JSON.stringify(light));
+        setSession(next);
+        return;
+      }
+      const next: Session = { ...session, name: input.name, avatarDataUrl: input.avatarDataUrl, githubUsername: input.githubUsername };
+      const { avatarDataUrl: _omit, ...light } = next;
+      window.localStorage.setItem("tatica.session", JSON.stringify(light));
+      setSession(next);
     },
     logout: () => {
       window.localStorage.removeItem("tatica.jwt");

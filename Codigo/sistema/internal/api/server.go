@@ -9,6 +9,7 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 	"github.com/carlinn1/tcc-sistema/internal/simulation"
+	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
 const (
@@ -37,17 +38,30 @@ func NewStore() *Store {
 // Server exposes Core PM Service HTTP routes with JWT/RBAC and pagination (RF01, RF02, RNF01).
 type Server struct {
 	store    *Store
+	users    UserStore
 	verifier *auth.Verifier
 	mux      *http.ServeMux
 }
 
-// NewServer wires all REST routes and RBAC guards.
+// NewServer wires all REST routes and RBAC guards (uses in-memory UserStore by default).
 func NewServer(store *Store, verifier *auth.Verifier) *Server {
-	s := &Server{store: store, verifier: verifier, mux: http.NewServeMux()}
+	return NewServerWithUsers(store, NewMemoryUserStore(), verifier)
+}
+
+// NewServerWithUsers wires all REST routes with an explicit UserStore (PG16 or Memory).
+func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) *Server {
+	s := &Server{store: store, users: users, verifier: verifier, mux: http.NewServeMux()}
 	anyRole := verifier.RequireRoles(auth.RoleManager, auth.RoleDeveloper, auth.RoleAuditor)
 	mgrOnly := verifier.RequireRoles(auth.RoleManager)
 
+	s.mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
+	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	s.mux.Handle("GET /api/v1/auth/me", anyRole(http.HandlerFunc(s.handleGetMe)))
+	s.mux.Handle("PATCH /api/v1/users/me", anyRole(http.HandlerFunc(s.handleUpdateMe)))
+
 	s.mux.Handle("POST /api/v1/projects", mgrOnly(http.HandlerFunc(s.handleCreateProject)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/members", anyRole(http.HandlerFunc(s.handleListMembers)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/members", anyRole(http.HandlerFunc(s.handleInviteMember)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleListTasks)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleCreateTask)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/dependencies", mgrOnly(http.HandlerFunc(s.handleAddDependency)))
@@ -81,6 +95,12 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.Lock()
 	s.store.projects[p.ID] = p
 	s.store.mu.Unlock()
+	// GF-01: auto-register creator as MANAGER in project_members
+	if claims, ok := auth.ClaimsFromContext(r.Context()); ok && s.users != nil {
+		_ = s.users.UpsertProjectMember(r.Context(), storage.ProjectMember{
+			ProjectID: p.ID, UserID: claims.Sub, Role: auth.RoleManager,
+		}, claims.Sub)
+	}
 	writeJSON(w, http.StatusCreated, p)
 }
 

@@ -40,7 +40,7 @@ O **Gêmeo Digital Governado** apoia gestores de software no acompanhamento tát
 | **RNF01** | Autenticação JWT e autorização RBAC | Rotas Cat. 2 retornam `403 Forbidden` para papéis não-Gerente. |
 | **RNF02** | Minimização de dados e privacidade (*allowlist*) | Zero código-fonte, *diffs*, logs de CI ou PII enviados ao LLM; títulos ≤ 120 chars, resumos ≤ 280 chars. |
 | **RNF03** | Integridade e não-repúdio da auditoria (CA2) | `UPDATE`/`DELETE` revogados + trigger bloqueante + cadeia SHA-256 + âncora Ed25519 (100% detecção em CA2). |
-| **RNF04** | Segurança de saída e proteção XSS | JSON Schema `additionalProperties: false`, renderização em texto puro e `CSP: default-src 'self'; script-src 'self'; object-src 'none'`. |
+| **RNF04** | Segurança de saída e proteção XSS | JSON Schema `additionalProperties: false`, renderização em texto puro e `CSP: default-src 'self'; script-src 'self'; img-src 'self' data:; object-src 'none'`. |
 | **RNF05** | Idempotência e resiliência de eventos | `delivery_id` único em `project_events` e *debounce* de 30 s. |
 | **RNF06** | Desempenho computacional | (i) Motor em memória: mediana `< 500 ms` (200 tarefas, 300 deps, $N=10.000$); (ii) Ponta a ponta: $P_{95} < 2{,}0\text{ s}$. |
 | **RNF07** | Controle de consumo e *rate limiting* de IA | Máximo 6 invocações/min por projeto, `max_tokens = 1024`, disparo condicional por relevância. |

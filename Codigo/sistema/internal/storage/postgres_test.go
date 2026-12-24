@@ -52,6 +52,12 @@ func (f *fakeDB) QueryRowContext(_ context.Context, query string, args ...any) R
 	return f.nextRow
 }
 
+func (f *fakeDB) QueryContext(_ context.Context, query string, args ...any) (RowsScanner, error) {
+	f.lastQuery = query
+	f.lastArgs = args
+	return nil, sql.ErrNoRows
+}
+
 func TestPostgresRepositoryAcquireJobSkipLocked(t *testing.T) {
 	db := &fakeDB{nextRow: fakeRow{vals: []any{"job-1", "proj-1", int64(3), int64(42), 10000}}}
 	repo, err := NewPostgresRepository(db)

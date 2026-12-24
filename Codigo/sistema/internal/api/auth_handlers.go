@@ -1,0 +1,386 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/carlinn1/tcc-sistema/internal/auth"
+	"github.com/carlinn1/tcc-sistema/internal/storage"
+)
+
+const MaxProfileBodyBytes = 2 << 20 // 2 MiB to accommodate 1 MiB image in Base64 (~1.33 MiB — GF-05)
+
+// UserStore abstracts real PostgreSQL 16 persistence or in-memory test store.
+type UserStore interface {
+	CreateUser(ctx context.Context, u storage.UserRecord) (storage.UserRecord, error)
+	GetUserByEmail(ctx context.Context, email string) (storage.UserRecord, error)
+	GetUserByID(ctx context.Context, userID string) (storage.UserRecord, error)
+	UpdateUserProfile(ctx context.Context, up storage.ProfileUpdate) (storage.UserRecord, error)
+	UpdateUserPassword(ctx context.Context, userID, newHash string) error
+	UpsertProjectMember(ctx context.Context, m storage.ProjectMember, invitedBy string) error
+	GetMemberRole(ctx context.Context, projectID, userID string) (auth.Role, error)
+	ListProjectMembers(ctx context.Context, projectID string) ([]storage.ProjectMember, error)
+}
+
+type registerReq struct {
+	Name     string    `json:"name"`
+	Email    string    `json:"email"`
+	Password string    `json:"password"`
+	Role     auth.Role `json:"role"`
+}
+
+type loginReq struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type profilePatchReq struct {
+	Name            string  `json:"name"`
+	AvatarDataURL   *string `json:"avatar_data_url"`
+	GitHubUsername  string  `json:"github_username"`
+	CurrentPassword string  `json:"current_password"`
+	NewPassword     string  `json:"new_password"`
+}
+
+type inviteMemberReq struct {
+	Email string    `json:"email"`
+	Role  auth.Role `json:"role"`
+}
+
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst)
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	var req registerReq
+	if err := decodeStrictJSON(w, r, MaxRequestBodyBytes, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid registration payload")
+		return
+	}
+	email, err := auth.NormalizeEmail(req.Email)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if len([]rune(name)) < 1 || len([]rune(name)) > 120 {
+		writeErr(w, http.StatusBadRequest, "name must have 1..120 characters")
+		return
+	}
+	role := req.Role
+	if role == "" {
+		role = auth.RoleManager
+	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	user, err := s.users.CreateUser(r.Context(), storage.UserRecord{Name: name, Email: email, PasswordHash: hash, Role: role})
+	if errors.Is(err, storage.ErrConflict) {
+		writeErr(w, http.StatusConflict, "email already registered")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to create user")
+		return
+	}
+	s.respondWithSession(w, http.StatusCreated, user)
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req loginReq
+	if err := decodeStrictJSON(w, r, MaxRequestBodyBytes, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid login payload")
+		return
+	}
+	email, err := auth.NormalizeEmail(req.Email)
+	if err != nil {
+		auth.DummyPasswordCheck(req.Password)
+		writeErr(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	user, err := s.users.GetUserByEmail(r.Context(), email)
+	if err != nil {
+		// GF-02: burn constant bcrypt time on unknown email (CWE-208)
+		auth.DummyPasswordCheck(req.Password)
+		writeErr(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	if !auth.VerifyPassword(user.PasswordHash, req.Password) {
+		writeErr(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	s.respondWithSession(w, http.StatusOK, user)
+}
+
+func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	user, err := s.users.GetUserByID(r.Context(), claims.Sub)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "user not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req profilePatchReq
+	if err := decodeStrictJSON(w, r, MaxProfileBodyBytes, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid profile payload")
+		return
+	}
+	updated, status, msg := s.applyProfileUpdate(r.Context(), claims.Sub, req)
+	if status != http.StatusOK {
+		writeErr(w, status, msg)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) applyProfileUpdate(ctx context.Context, userID string, req profilePatchReq) (storage.UserRecord, int, string) {
+	existing, err := s.users.GetUserByID(ctx, userID)
+	if err != nil {
+		return storage.UserRecord{}, http.StatusUnauthorized, "user not found"
+	}
+	if req.AvatarDataURL != nil {
+		if err := auth.ValidateAvatarDataURL(*req.AvatarDataURL); err != nil {
+			return storage.UserRecord{}, http.StatusBadRequest, err.Error()
+		}
+	}
+	ghUser, err := auth.ValidateGitHubUsername(req.GitHubUsername)
+	if err != nil {
+		return storage.UserRecord{}, http.StatusBadRequest, err.Error()
+	}
+	if req.NewPassword != "" {
+		if status, msg := s.rotatePassword(ctx, existing, req.CurrentPassword, req.NewPassword); status != http.StatusOK {
+			return storage.UserRecord{}, status, msg
+		}
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = existing.Name
+	}
+	updated, err := s.users.UpdateUserProfile(ctx, storage.ProfileUpdate{
+		UserID: userID, Name: name, AvatarDataURL: req.AvatarDataURL, GitHubUsername: ghUser,
+	})
+	if err != nil {
+		return storage.UserRecord{}, http.StatusInternalServerError, "failed to update profile"
+	}
+	return updated, http.StatusOK, ""
+}
+
+func (s *Server) rotatePassword(ctx context.Context, user storage.UserRecord, current, next string) (int, string) {
+	if !auth.VerifyPassword(user.PasswordHash, current) {
+		return http.StatusUnauthorized, "current password is incorrect"
+	}
+	newHash, err := auth.HashPassword(next)
+	if err != nil {
+		return http.StatusBadRequest, err.Error()
+	}
+	if err := s.users.UpdateUserPassword(ctx, user.ID, newHash); err != nil {
+		return http.StatusInternalServerError, "failed to update password"
+	}
+	return http.StatusOK, ""
+}
+
+func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	// GF-01: strict project-scoped authorization (blocks cross-project IDOR)
+	if _, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err != nil {
+		writeErr(w, http.StatusForbidden, "not a member of this project")
+		return
+	}
+	members, err := s.users.ListProjectMembers(r.Context(), projectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to list members")
+		return
+	}
+	writeJSON(w, http.StatusOK, members)
+}
+
+func (s *Server) handleInviteMember(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	// GF-01: only MANAGER of this specific project may invite members
+	role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
+	if err != nil || role != auth.RoleManager {
+		writeErr(w, http.StatusForbidden, "only project MANAGER can invite members")
+		return
+	}
+	var req inviteMemberReq
+	if err := decodeStrictJSON(w, r, MaxRequestBodyBytes, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid invite payload")
+		return
+	}
+	email, err := auth.NormalizeEmail(req.Email)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target, err := s.users.GetUserByEmail(r.Context(), email)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+	member := storage.ProjectMember{
+		ProjectID: projectID, UserID: target.ID, Name: target.Name, Email: target.Email, Role: req.Role,
+	}
+	if err := s.users.UpsertProjectMember(r.Context(), member, claims.Sub); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to add member")
+		return
+	}
+	writeJSON(w, http.StatusCreated, member)
+}
+
+func (s *Server) respondWithSession(w http.ResponseWriter, status int, user storage.UserRecord) {
+	token, err := s.verifier.SignHS256(auth.Claims{
+		Sub:  user.ID,
+		Role: user.Role,
+		Exp:  time.Now().Add(12 * time.Hour).Unix(),
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to sign jwt")
+		return
+	}
+	writeJSON(w, status, map[string]any{"token": token, "user": user})
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"message": msg})
+}
+
+// MemoryUserStore provides a thread-safe in-memory UserStore for unit tests and local dev without PG.
+type MemoryUserStore struct {
+	mu      sync.RWMutex
+	byID    map[string]storage.UserRecord
+	byEmail map[string]string
+	members map[string]map[string]storage.ProjectMember
+}
+
+// NewMemoryUserStore initializes an empty in-memory UserStore.
+func NewMemoryUserStore() *MemoryUserStore {
+	return &MemoryUserStore{
+		byID:    make(map[string]storage.UserRecord),
+		byEmail: make(map[string]string),
+		members: make(map[string]map[string]storage.ProjectMember),
+	}
+}
+
+func newRandomID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (m *MemoryUserStore) CreateUser(_ context.Context, u storage.UserRecord) (storage.UserRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.byEmail[u.Email]; exists {
+		return storage.UserRecord{}, storage.ErrConflict
+	}
+	u.ID = newRandomID()
+	u.CreatedAt = time.Now().UTC()
+	m.byID[u.ID] = u
+	m.byEmail[u.Email] = u.ID
+	return u, nil
+}
+
+func (m *MemoryUserStore) GetUserByEmail(_ context.Context, email string) (storage.UserRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	id, ok := m.byEmail[email]
+	if !ok {
+		return storage.UserRecord{}, sql.ErrNoRows
+	}
+	return m.byID[id], nil
+}
+
+func (m *MemoryUserStore) GetUserByID(_ context.Context, userID string) (storage.UserRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	u, ok := m.byID[userID]
+	if !ok {
+		return storage.UserRecord{}, sql.ErrNoRows
+	}
+	return u, nil
+}
+
+func (m *MemoryUserStore) UpdateUserProfile(_ context.Context, up storage.ProfileUpdate) (storage.UserRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.byID[up.UserID]
+	if !ok {
+		return storage.UserRecord{}, sql.ErrNoRows
+	}
+	u.Name = up.Name
+	u.GitHubUsername = up.GitHubUsername
+	if up.AvatarDataURL != nil {
+		u.AvatarDataURL = *up.AvatarDataURL
+	}
+	m.byID[up.UserID] = u
+	return u, nil
+}
+
+func (m *MemoryUserStore) UpdateUserPassword(_ context.Context, userID, newHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.byID[userID]
+	if !ok {
+		return sql.ErrNoRows
+	}
+	u.PasswordHash = newHash
+	m.byID[userID] = u
+	return nil
+}
+
+func (m *MemoryUserStore) UpsertProjectMember(_ context.Context, pm storage.ProjectMember, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.members[pm.ProjectID] == nil {
+		m.members[pm.ProjectID] = make(map[string]storage.ProjectMember)
+	}
+	m.members[pm.ProjectID][pm.UserID] = pm
+	return nil
+}
+
+func (m *MemoryUserStore) GetMemberRole(_ context.Context, projectID, userID string) (auth.Role, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	pm, ok := m.members[projectID][userID]
+	if !ok {
+		return "", sql.ErrNoRows
+	}
+	return pm.Role, nil
+}
+
+func (m *MemoryUserStore) ListProjectMembers(_ context.Context, projectID string) ([]storage.ProjectMember, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]storage.ProjectMember, 0, len(m.members[projectID]))
+	for _, pm := range m.members[projectID] {
+		out = append(out, pm)
+	}
+	return out, nil
+}

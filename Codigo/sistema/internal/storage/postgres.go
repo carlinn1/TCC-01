@@ -12,15 +12,27 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/simulation"
 )
 
+// ErrConflict signals a PostgreSQL unique constraint violation (23505 — GF-07).
+var ErrConflict = errors.New("resource already exists")
+
 // RowScanner abstracts *sql.Row / pgx.Row for offline-safe TDD.
 type RowScanner interface {
 	Scan(dest ...any) error
+}
+
+// RowsScanner abstracts *sql.Rows / pgx.Rows for multi-row queries (GF-07).
+type RowsScanner interface {
+	Next() bool
+	Scan(dest ...any) error
+	Close()
+	Err() error
 }
 
 // DBExecutor abstracts *sql.DB / *sql.Tx / pgxpool.Pool (CWE-89 parameterized queries only).
 type DBExecutor interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) RowScanner
+	QueryContext(ctx context.Context, query string, args ...any) (RowsScanner, error)
 }
 
 const (

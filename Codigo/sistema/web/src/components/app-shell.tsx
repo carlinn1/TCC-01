@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Bell, Boxes, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Github, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sun, X } from "lucide-react";
+import { Bell, Boxes, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Github, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sun, User, X } from "lucide-react";
 import { toast } from "sonner";
 import { Logo, LogoMark } from "@/components/logo";
 import { RoleBadge } from "@/components/common";
@@ -45,6 +45,9 @@ function SidebarContent({ projectId, onNavigate }: { projectId?: string | undefi
         <div className="mb-2 px-3 text-[9px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Workspace</div>
         <Link to="/projects" className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
           <Boxes className="h-4 w-4" /><span className="flex-1">Projetos</span><span className="font-mono text-[10px] text-muted-foreground">{state.projects.length}</span>
+        </Link>
+        <Link to="/profile" className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
+          <User className="h-4 w-4" /><span className="flex-1">Meu Perfil</span>
         </Link>
         {project && (
           <div className="mt-6">
@@ -113,10 +116,14 @@ export function AppShell({ children, projectId }: { children: ReactNode; project
               <Link to="/projects/$projectId/approvals" params={{ projectId: project.id }} aria-label="Propostas pendentes"><Bell />{pending > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-destructive ring-2 ring-background" />}</Link>
             </Button>
           )}
-          <div className="hidden items-center gap-2 border-l pl-3 sm:flex">
-            <div className="grid h-8 w-8 place-items-center rounded-full bg-secondary text-[11px] font-semibold">{session.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</div>
+          <Link to="/profile" className="hidden items-center gap-2 border-l pl-3 transition-opacity hover:opacity-80 sm:flex" title="Abrir Meu Perfil">
+            {session.avatarDataUrl ? (
+              <img src={session.avatarDataUrl} alt={session.name} className="h-8 w-8 rounded-full object-cover" />
+            ) : (
+              <div className="grid h-8 w-8 place-items-center rounded-full bg-secondary text-[11px] font-semibold">{session.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</div>
+            )}
             <div className="hidden md:block"><div className="max-w-32 truncate text-xs font-medium">{session.name}</div><RoleBadge role={session.role} className="mt-0.5 border-0 bg-transparent p-0" /></div>
-          </div>
+          </Link>
           <Button variant="ghost" size="icon-sm" onClick={() => { logout(); void navigate({ to: "/login" }); }} aria-label="Sair" title="Encerrar sessão"><LogOut /></Button>
         </header>
         <main className="mx-auto w-full max-w-[1560px] p-4 sm:p-6 lg:p-8">{children}</main>
