@@ -68,7 +68,10 @@ interface DemoContextValue {
   runningSimulationId: string | null;
   login: (email: string, password: string, role: Role) => Promise<void>;
   register: (name: string, email: string, password: string, role?: Role) => Promise<void>;
-  updateProfile: (input: { name: string; githubUsername?: string; avatarDataUrl?: string; currentPassword?: string; newPassword?: string }) => Promise<void>;
+  startOAuth: (provider: "github" | "google", mode?: "login" | "connect") => Promise<void>;
+  applyOAuthSession: (token: string, user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string; github_connected?: boolean }) => void;
+  applyGitHubConnectedUser: (user: { name: string; github_username?: string; github_connected?: boolean }) => void;
+  updateProfile: (input: { name: string; githubUsername?: string | undefined; avatarDataUrl?: string | undefined; currentPassword?: string | undefined; newPassword?: string | undefined }) => Promise<void>;
   logout: () => void;
   toggleTheme: () => void;
   resetDemo: () => void;
@@ -191,13 +194,14 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       if (password.length < 4) throw new ApiError(400, "A senha deve ter pelo menos 4 caracteres.");
       let nextSession: Session;
       if (!isMockMode) {
-        const res = await apiRequest<{ token: string; user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string } }>("/api/v1/auth/login", {
+        const res = await apiRequest<{ token: string; user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string; github_connected?: boolean } }>("/api/v1/auth/login", {
           method: "POST",
           body: JSON.stringify({ email, password }),
         });
         nextSession = {
           sub: res.user.id, name: res.user.name, email: res.user.email, role: res.user.role,
           token: res.token, avatarDataUrl: res.user.avatar_data_url, githubUsername: res.user.github_username,
+          githubConnected: res.user.github_connected,
         };
       } else {
         const names: Record<Role, string> = { MANAGER: "Marina Costa", DEVELOPER: "Lucas Almeida", AUDITOR: "Beatriz Reis" };
@@ -219,13 +223,14 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       if (password.length < 8) throw new ApiError(400, "A senha deve ter pelo menos 8 caracteres.");
       let nextSession: Session;
       if (!isMockMode) {
-        const res = await apiRequest<{ token: string; user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string } }>("/api/v1/auth/register", {
+        const res = await apiRequest<{ token: string; user: { id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string; github_connected?: boolean } }>("/api/v1/auth/register", {
           method: "POST",
           body: JSON.stringify({ name: name.trim(), email, password }),
         });
         nextSession = {
           sub: res.user.id, name: res.user.name, email: res.user.email, role: res.user.role,
           token: res.token, avatarDataUrl: res.user.avatar_data_url, githubUsername: res.user.github_username,
+          githubConnected: res.user.github_connected,
         };
       } else {
         const sub = crypto.randomUUID();
@@ -236,6 +241,43 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       window.localStorage.setItem("tatica.session", JSON.stringify(lightSession));
       setSession(nextSession);
       setSessionNotice(null);
+    },
+    startOAuth: async (provider, mode = "login") => {
+      const qs = provider === "github" && mode === "connect" ? "?mode=connect" : "";
+      const res = await apiRequest<{ auth_url: string; state: string }>(`/api/v1/auth/oauth/${provider}/start${qs}`);
+      window.sessionStorage.setItem(`tatica.oauth_state.${provider}`, res.state);
+      window.location.assign(res.auth_url);
+    },
+    applyOAuthSession: (token, user) => {
+      const nextSession: Session = {
+        sub: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        token,
+        avatarDataUrl: user.avatar_data_url,
+        githubUsername: user.github_username,
+        githubConnected: user.github_connected,
+      };
+      window.localStorage.setItem("tatica.jwt", nextSession.token);
+      const { avatarDataUrl: _omit, ...lightSession } = nextSession;
+      window.localStorage.setItem("tatica.session", JSON.stringify(lightSession));
+      setSession(nextSession);
+      setSessionNotice(null);
+    },
+    applyGitHubConnectedUser: (user) => {
+      setSession((current) => {
+        if (!current) return current;
+        const next: Session = {
+          ...current,
+          name: user.name || current.name,
+          githubUsername: user.github_username,
+          githubConnected: user.github_connected ?? true,
+        };
+        const { avatarDataUrl: _omit, ...light } = next;
+        window.localStorage.setItem("tatica.session", JSON.stringify(light));
+        return next;
+      });
     },
     updateProfile: async (input) => {
       if (!session) throw new ApiError(401, "Sessão não encontrada.");

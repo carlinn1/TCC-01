@@ -14,6 +14,8 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as ProjectsIndexRouteImport } from './routes/projects/index'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects/$projectId'
+import { Route as AuthGithubCallbackRouteImport } from './routes/auth/github/callback'
+import { Route as AuthGoogleCallbackRouteImport } from './routes/auth/google/callback'
 import { Route as ProjectsProjectIdIndexRouteImport } from './routes/projects/$projectId/index'
 import { Route as ProjectsProjectIdApprovalsRouteImport } from './routes/projects/$projectId/approvals'
 import { Route as ProjectsProjectIdAssistantRouteImport } from './routes/projects/$projectId/assistant'
@@ -43,6 +45,16 @@ const ProjectsIndexRoute = ProjectsIndexRouteImport.update({
 const ProjectsProjectIdRoute = ProjectsProjectIdRouteImport.update({
   id: '/projects/$projectId',
   path: '/projects/$projectId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthGithubCallbackRoute = AuthGithubCallbackRouteImport.update({
+  id: '/auth/github/callback',
+  path: '/auth/github/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthGoogleCallbackRoute = AuthGoogleCallbackRouteImport.update({
+  id: '/auth/google/callback',
+  path: '/auth/google/callback',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProjectsProjectIdIndexRoute = ProjectsProjectIdIndexRouteImport.update({
@@ -80,6 +92,8 @@ export interface FileRoutesByFullPath {
   '/profile': typeof ProfileRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
   '/projects/': typeof ProjectsIndexRoute
+  '/auth/github/callback': typeof AuthGithubCallbackRoute
+  '/auth/google/callback': typeof AuthGoogleCallbackRoute
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
@@ -91,6 +105,8 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/profile': typeof ProfileRoute
   '/projects': typeof ProjectsIndexRoute
+  '/auth/github/callback': typeof AuthGithubCallbackRoute
+  '/auth/google/callback': typeof AuthGoogleCallbackRoute
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
@@ -104,6 +120,8 @@ export interface FileRoutesById {
   '/profile': typeof ProfileRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
   '/projects/': typeof ProjectsIndexRoute
+  '/auth/github/callback': typeof AuthGithubCallbackRoute
+  '/auth/google/callback': typeof AuthGoogleCallbackRoute
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
@@ -118,6 +136,8 @@ export interface FileRouteTypes {
     | '/profile'
     | '/projects/$projectId'
     | '/projects/'
+    | '/auth/github/callback'
+    | '/auth/google/callback'
     | '/projects/$projectId/approvals'
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
@@ -129,6 +149,8 @@ export interface FileRouteTypes {
     | '/login'
     | '/profile'
     | '/projects'
+    | '/auth/github/callback'
+    | '/auth/google/callback'
     | '/projects/$projectId/approvals'
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
@@ -141,6 +163,8 @@ export interface FileRouteTypes {
     | '/profile'
     | '/projects/$projectId'
     | '/projects/'
+    | '/auth/github/callback'
+    | '/auth/google/callback'
     | '/projects/$projectId/approvals'
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
@@ -154,6 +178,8 @@ export interface RootRouteChildren {
   ProfileRoute: typeof ProfileRoute
   ProjectsProjectIdRoute: typeof ProjectsProjectIdRouteWithChildren
   ProjectsIndexRoute: typeof ProjectsIndexRoute
+  AuthGithubCallbackRoute: typeof AuthGithubCallbackRoute
+  AuthGoogleCallbackRoute: typeof AuthGoogleCallbackRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -191,6 +217,20 @@ declare module '@tanstack/react-router' {
       path: '/projects/$projectId'
       fullPath: '/projects/$projectId'
       preLoaderRoute: typeof ProjectsProjectIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/auth/github/callback': {
+      id: '/auth/github/callback'
+      path: '/auth/github/callback'
+      fullPath: '/auth/github/callback'
+      preLoaderRoute: typeof AuthGithubCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/auth/google/callback': {
+      id: '/auth/google/callback'
+      path: '/auth/google/callback'
+      fullPath: '/auth/google/callback'
+      preLoaderRoute: typeof AuthGoogleCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/projects/$projectId/': {
@@ -256,6 +296,8 @@ const rootRouteChildren: RootRouteChildren = {
   ProfileRoute: ProfileRoute,
   ProjectsProjectIdRoute: ProjectsProjectIdRouteWithChildren,
   ProjectsIndexRoute: ProjectsIndexRoute,
+  AuthGithubCallbackRoute: AuthGithubCallbackRoute,
+  AuthGoogleCallbackRoute: AuthGoogleCallbackRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

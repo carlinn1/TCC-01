@@ -13,8 +13,9 @@ export interface Session {
   email: string;
   role: Role;
   token: string;
-  avatarDataUrl?: string;
-  githubUsername?: string;
+  avatarDataUrl?: string | undefined;
+  githubUsername?: string | undefined;
+  githubConnected?: boolean | undefined;
 }
 
 export interface ScenarioAlert {

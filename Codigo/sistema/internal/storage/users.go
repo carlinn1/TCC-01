@@ -9,16 +9,20 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 )
 
-// UserRecord represents a persisted user row; PasswordHash is never serialized to JSON (GF-04).
+// UserRecord represents a persisted user row; PasswordHash and OAuth secrets are never serialized to JSON (GF-03/GF-04).
 type UserRecord struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Email          string    `json:"email"`
-	PasswordHash   string    `json:"-"`
-	Role           auth.Role `json:"role"`
-	AvatarDataURL  string    `json:"avatar_data_url,omitempty"`
-	GitHubUsername string    `json:"github_username,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Email           string    `json:"email"`
+	PasswordHash    string    `json:"-"`
+	Role            auth.Role `json:"role"`
+	AvatarDataURL   string    `json:"avatar_data_url,omitempty"`
+	GitHubUsername  string    `json:"github_username,omitempty"`
+	GitHubConnected bool      `json:"github_connected"`
+	GoogleSub       string    `json:"-"`
+	GitHubID        string    `json:"-"`
+	GitHubTokenEnc  string    `json:"-"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // ProjectMember represents a project-scoped RBAC membership (GF-01).
@@ -42,28 +46,54 @@ type ProfileUpdate struct {
 
 const (
 	sqlInsertUser = `
-INSERT INTO users (name, email, password_hash, role)
-VALUES ($1, $2, $3, $4)
-RETURNING id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, created_at`
+INSERT INTO users (name, email, password_hash, role, github_username, google_sub, github_id, github_token_encrypted)
+VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''), $8)
+RETURNING id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, COALESCE(google_sub, ''), COALESCE(github_id, ''), github_token_encrypted, created_at`
 
 	sqlSelectUserByEmail = `
-SELECT id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, created_at
+SELECT id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, COALESCE(google_sub, ''), COALESCE(github_id, ''), github_token_encrypted, created_at
   FROM users
  WHERE lower(email) = $1`
 
 	sqlSelectUserByID = `
-SELECT id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, created_at
+SELECT id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, COALESCE(google_sub, ''), COALESCE(github_id, ''), github_token_encrypted, created_at
   FROM users
  WHERE id = $1`
+
+	sqlSelectUserByGoogleSub = `
+SELECT id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, COALESCE(google_sub, ''), COALESCE(github_id, ''), github_token_encrypted, created_at
+  FROM users
+ WHERE google_sub = $1`
+
+	sqlSelectUserByGitHubID = `
+SELECT id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, COALESCE(google_sub, ''), COALESCE(github_id, ''), github_token_encrypted, created_at
+  FROM users
+ WHERE github_id = $1`
 
 	sqlUpdateUserProfile = `
 UPDATE users
    SET name = $2,
        avatar_data_url = COALESCE($3, avatar_data_url),
-       github_username = $4,
+       github_username = CASE WHEN github_token_encrypted <> '' THEN github_username ELSE $4 END,
        updated_at = now()
  WHERE id = $1
-RETURNING id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, created_at`
+RETURNING id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, COALESCE(google_sub, ''), COALESCE(github_id, ''), github_token_encrypted, created_at`
+
+	sqlLinkGitHubAccount = `
+UPDATE users
+   SET github_id = $2,
+       github_username = $3,
+       github_token_encrypted = $4,
+       updated_at = now()
+ WHERE id = $1
+RETURNING id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, COALESCE(google_sub, ''), COALESCE(github_id, ''), github_token_encrypted, created_at`
+
+	sqlLinkGoogleAccount = `
+UPDATE users
+   SET google_sub = $2,
+       updated_at = now()
+ WHERE id = $1
+RETURNING id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, COALESCE(google_sub, ''), COALESCE(github_id, ''), github_token_encrypted, created_at`
 
 	sqlUpdateUserPassword = `UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1`
 
@@ -85,14 +115,42 @@ SELECT pm.project_id, u.id, u.name, u.email, pm.role, COALESCE(u.avatar_data_url
 func scanUser(row RowScanner) (UserRecord, error) {
 	var u UserRecord
 	var roleStr string
-	err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &roleStr, &u.AvatarDataURL, &u.GitHubUsername, &u.CreatedAt)
+	err := row.Scan(
+		&u.ID, &u.Name, &u.Email, &u.PasswordHash, &roleStr,
+		&u.AvatarDataURL, &u.GitHubUsername, &u.GoogleSub, &u.GitHubID, &u.GitHubTokenEnc, &u.CreatedAt,
+	)
 	u.Role = auth.Role(roleStr)
+	u.GitHubConnected = u.GitHubTokenEnc != ""
 	return u, err
 }
 
 // CreateUser inserts a new user with normalized lowercase email (GF-03).
 func (r *PostgresRepository) CreateUser(ctx context.Context, u UserRecord) (UserRecord, error) {
-	return scanUser(r.db.QueryRowContext(ctx, sqlInsertUser, u.Name, u.Email, u.PasswordHash, string(u.Role)))
+	return scanUser(r.db.QueryRowContext(
+		ctx, sqlInsertUser,
+		u.Name, u.Email, u.PasswordHash, string(u.Role), u.GitHubUsername, u.GoogleSub, u.GitHubID, u.GitHubTokenEnc,
+	))
+}
+
+// GetUserByOAuth looks up a user by provider ("github" or "google") and subject ID.
+func (r *PostgresRepository) GetUserByOAuth(ctx context.Context, provider, subject string) (UserRecord, error) {
+	if provider == "github" {
+		return scanUser(r.db.QueryRowContext(ctx, sqlSelectUserByGitHubID, subject))
+	}
+	if provider == "google" {
+		return scanUser(r.db.QueryRowContext(ctx, sqlSelectUserByGoogleSub, subject))
+	}
+	return UserRecord{}, sql.ErrNoRows
+}
+
+// LinkGitHubAccount binds a GitHub identity and encrypted OAuth token to an existing user.
+func (r *PostgresRepository) LinkGitHubAccount(ctx context.Context, userID, githubID, githubLogin, tokenEnc string) (UserRecord, error) {
+	return scanUser(r.db.QueryRowContext(ctx, sqlLinkGitHubAccount, userID, githubID, githubLogin, tokenEnc))
+}
+
+// LinkGoogleAccount binds a Google sub to an existing user.
+func (r *PostgresRepository) LinkGoogleAccount(ctx context.Context, userID, googleSub string) (UserRecord, error) {
+	return scanUser(r.db.QueryRowContext(ctx, sqlLinkGoogleAccount, userID, googleSub))
 }
 
 // GetUserByEmail looks up a user by normalized lowercase email.

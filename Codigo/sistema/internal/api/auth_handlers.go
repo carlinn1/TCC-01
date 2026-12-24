@@ -23,6 +23,9 @@ type UserStore interface {
 	CreateUser(ctx context.Context, u storage.UserRecord) (storage.UserRecord, error)
 	GetUserByEmail(ctx context.Context, email string) (storage.UserRecord, error)
 	GetUserByID(ctx context.Context, userID string) (storage.UserRecord, error)
+	GetUserByOAuth(ctx context.Context, provider, subject string) (storage.UserRecord, error)
+	LinkGitHubAccount(ctx context.Context, userID, githubID, githubLogin, tokenEnc string) (storage.UserRecord, error)
+	LinkGoogleAccount(ctx context.Context, userID, googleSub string) (storage.UserRecord, error)
 	UpdateUserProfile(ctx context.Context, up storage.ProfileUpdate) (storage.UserRecord, error)
 	UpdateUserPassword(ctx context.Context, userID, newHash string) error
 	UpsertProjectMember(ctx context.Context, m storage.ProjectMember, invitedBy string) error
@@ -299,8 +302,60 @@ func (m *MemoryUserStore) CreateUser(_ context.Context, u storage.UserRecord) (s
 	}
 	u.ID = newRandomID()
 	u.CreatedAt = time.Now().UTC()
+	u.GitHubConnected = u.GitHubTokenEnc != ""
 	m.byID[u.ID] = u
 	m.byEmail[u.Email] = u.ID
+	return u, nil
+}
+
+func (m *MemoryUserStore) GetUserByOAuth(_ context.Context, provider, subject string) (storage.UserRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, u := range m.byID {
+		if provider == "github" && u.GitHubID != "" && u.GitHubID == subject {
+			return u, nil
+		}
+		if provider == "google" && u.GoogleSub != "" && u.GoogleSub == subject {
+			return u, nil
+		}
+	}
+	return storage.UserRecord{}, sql.ErrNoRows
+}
+
+func (m *MemoryUserStore) LinkGitHubAccount(_ context.Context, userID, githubID, githubLogin, tokenEnc string) (storage.UserRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.byID[userID]
+	if !ok {
+		return storage.UserRecord{}, sql.ErrNoRows
+	}
+	for id, other := range m.byID {
+		if id != userID && githubID != "" && other.GitHubID == githubID {
+			return storage.UserRecord{}, storage.ErrConflict
+		}
+	}
+	u.GitHubID = githubID
+	u.GitHubUsername = githubLogin
+	u.GitHubTokenEnc = tokenEnc
+	u.GitHubConnected = tokenEnc != ""
+	m.byID[userID] = u
+	return u, nil
+}
+
+func (m *MemoryUserStore) LinkGoogleAccount(_ context.Context, userID, googleSub string) (storage.UserRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.byID[userID]
+	if !ok {
+		return storage.UserRecord{}, sql.ErrNoRows
+	}
+	for id, other := range m.byID {
+		if id != userID && googleSub != "" && other.GoogleSub == googleSub {
+			return storage.UserRecord{}, storage.ErrConflict
+		}
+	}
+	u.GoogleSub = googleSub
+	m.byID[userID] = u
 	return u, nil
 }
 
@@ -332,7 +387,9 @@ func (m *MemoryUserStore) UpdateUserProfile(_ context.Context, up storage.Profil
 		return storage.UserRecord{}, sql.ErrNoRows
 	}
 	u.Name = up.Name
-	u.GitHubUsername = up.GitHubUsername
+	if !u.GitHubConnected {
+		u.GitHubUsername = up.GitHubUsername
+	}
 	if up.AvatarDataURL != nil {
 		u.AvatarDataURL = *up.AvatarDataURL
 	}

@@ -42,14 +42,16 @@ func NewStore() *Store {
 
 // Server exposes Core PM Service HTTP routes with JWT/RBAC and pagination (RF01, RF02, RNF01).
 type Server struct {
-	store     *Store
-	users     UserStore
-	verifier  *auth.Verifier
-	sealer    *crypto.Sealer
-	ghSyncer  *githubsync.Client
-	llmClient llm.Client
-	aiLimiter *llm.RateLimiter
-	mux       *http.ServeMux
+	store       *Store
+	users       UserStore
+	verifier    *auth.Verifier
+	sealer      *crypto.Sealer
+	ghSyncer    *githubsync.Client
+	llmClient   llm.Client
+	aiLimiter   *llm.RateLimiter
+	oauth       OAuthConfig
+	oauthNonces *oauthNonceTracker
+	mux         *http.ServeMux
 }
 
 // NewServer wires all REST routes and RBAC guards (uses in-memory UserStore by default).
@@ -60,9 +62,11 @@ func NewServer(store *Store, verifier *auth.Verifier) *Server {
 // NewServerWithUsers wires all REST routes with an explicit UserStore (PG16 or Memory).
 func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) *Server {
 	ghCli, _ := githubsync.NewClient("", 0)
+	sealer := resolveSealer()
 	s := &Server{
-		store: store, users: users, verifier: verifier, sealer: defaultDevSealer(),
+		store: store, users: users, verifier: verifier, sealer: sealer,
 		ghSyncer: ghCli, llmClient: defaultStubLLM(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
+		oauth: OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
 		mux: http.NewServeMux(),
 	}
 	anyRole := verifier.RequireRoles(auth.RoleManager, auth.RoleDeveloper, auth.RoleAuditor)
@@ -70,6 +74,10 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 
 	s.mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	s.mux.HandleFunc("GET /api/v1/auth/oauth/github/start", s.handleOAuthGitHubStart)
+	s.mux.HandleFunc("POST /api/v1/auth/oauth/github/exchange", s.handleOAuthGitHubExchange)
+	s.mux.HandleFunc("GET /api/v1/auth/oauth/google/start", s.handleOAuthGoogleStart)
+	s.mux.HandleFunc("POST /api/v1/auth/oauth/google/exchange", s.handleOAuthGoogleExchange)
 	s.mux.Handle("GET /api/v1/auth/me", anyRole(http.HandlerFunc(s.handleGetMe)))
 	s.mux.Handle("PATCH /api/v1/users/me", anyRole(http.HandlerFunc(s.handleUpdateMe)))
 

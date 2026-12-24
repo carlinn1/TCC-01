@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"log"
 	"net/http"
@@ -21,10 +22,14 @@ import (
 const strictCSP = "default-src 'self'; script-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 func main() {
+	loadLocalEnvFile(".env")
 	port := envOrDefault("PORT", "8080")
 	allowedOrigin := envOrDefault("CORS_ORIGIN", "http://localhost:3000")
 	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	jwtSecret := resolveJWTSecret(dbURL)
+	if dbURL != "" && len(strings.TrimSpace(os.Getenv("SECRETS_ENCRYPTION_KEY"))) != 32 {
+		log.Fatal("[core-pm] SECRETS_ENCRYPTION_KEY (32 bytes) is required when DATABASE_URL is configured (GF-03)")
+	}
 
 	verifier, err := auth.NewVerifier(jwtSecret)
 	if err != nil {
@@ -48,6 +53,30 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	serveWithGracefulShutdown(srv, "core-pm")
+}
+
+func loadLocalEnvFile(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(strings.TrimPrefix(sc.Text(), "\uFEFF"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if k != "" && os.Getenv(k) == "" {
+			_ = os.Setenv(k, v)
+		}
+	}
 }
 
 func resolveJWTSecret(dbURL string) string {

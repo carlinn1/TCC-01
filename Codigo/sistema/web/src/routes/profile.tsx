@@ -1,12 +1,13 @@
 import { useId, useState, type ChangeEvent, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { Camera, Github, KeyRound, Save, User } from "lucide-react";
+import { Camera, CheckCircle2, Github, KeyRound, Link2, Save, User } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader, RoleBadge, showError } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { isMockMode } from "@/lib/api-client";
 import { useDemo } from "@/lib/demo-store";
 
 export const Route = createFileRoute("/profile")({
@@ -23,13 +24,14 @@ const ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_AVATAR_BYTES = 1024 * 1024;
 
 function ProfilePage() {
-  const { session, updateProfile } = useDemo();
+  const { session, updateProfile, startOAuth } = useDemo();
   const [name, setName] = useState(session?.name ?? "");
   const [githubUsername, setGithubUsername] = useState(session?.githubUsername ?? "");
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(session?.avatarDataUrl);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [saving, setSaving] = useState(false);
+  const [connectingGitHub, setConnectingGitHub] = useState(false);
   const id = useId();
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -110,9 +112,55 @@ function ProfilePage() {
             </div>
             <div className="space-y-2">
               <Label htmlFor={`${id}-github`} className="flex items-center gap-1.5"><Github className="h-3.5 w-3.5" />Usuário GitHub</Label>
-              <Input id={`${id}-github`} value={githubUsername} onChange={(e) => setGithubUsername(e.target.value)} placeholder="ex: carlinn1" maxLength={39} />
+              <Input
+                id={`${id}-github`}
+                value={session?.githubConnected ? (session.githubUsername ?? "") : githubUsername}
+                onChange={(e) => setGithubUsername(e.target.value)}
+                disabled={Boolean(session?.githubConnected)}
+                placeholder="ex: carlinn1"
+                maxLength={39}
+              />
             </div>
           </div>
+
+          {!isMockMode && (
+            <div className="rounded-xl border bg-secondary/40 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <Github className="h-4 w-4" />
+                    Conexão com GitHub (OAuth 2.0)
+                  </div>
+                  {session?.githubConnected ? (
+                    <p className="flex items-center gap-1.5 text-xs text-success">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Conectado como <strong className="font-mono">@{session.githubUsername}</strong> — pronto para importar repositórios.
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      Conecte sua conta GitHub para listar seus repositórios e autorizar quais projetos o sistema poderá sincronizar.
+                    </p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant={session?.githubConnected ? "outline" : "default"}
+                  size="sm"
+                  disabled={connectingGitHub}
+                  onClick={() => {
+                    setConnectingGitHub(true);
+                    void startOAuth("github", "connect").catch((err) => {
+                      showError(err);
+                      setConnectingGitHub(false);
+                    });
+                  }}
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  {connectingGitHub ? "Redirecionando…" : session?.githubConnected ? "Reconectar GitHub" : "Conectar conta GitHub"}
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div className="border-t pt-5">
             <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"><KeyRound className="h-3.5 w-3.5" />Alterar senha (opcional)</div>

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ArrowRight, CheckCircle2, Eye, EyeOff, LockKeyhole, ShieldCheck, Sparkles } from "lucide-react";
+import { ArrowRight, CheckCircle2, Eye, EyeOff, Github, LockKeyhole, ShieldCheck, Sparkles } from "lucide-react";
 import { z } from "zod";
 import { Logo, LogoMark } from "@/components/logo";
 import { RoleBadge, showError } from "@/components/common";
@@ -31,7 +31,7 @@ const profiles: Array<{ role: Role; name: string; email: string; detail: string 
 ];
 
 function LoginPage() {
-  const { session, hydrated, login, register, sessionNotice, theme, toggleTheme } = useDemo();
+  const { session, hydrated, login, register, startOAuth, sessionNotice, theme, toggleTheme } = useDemo();
   const search = Route.useSearch();
   const navigate = useNavigate();
   const [mode, setMode] = useState<"login" | "register">("login");
@@ -112,6 +112,23 @@ function LoginPage() {
             <div className="space-y-2"><Label htmlFor={`${id}-password`}>Senha {mode === "register" ? "(mín. 8 caracteres)" : ""}</Label><div className="relative"><Input id={`${id}-password`} type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === "register" ? "new-password" : "current-password"} required className="h-10 pr-10 font-mono" /><button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">{showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></div></div>
             <Button type="submit" size="lg" className="w-full" disabled={loading}>{loading ? "Validando…" : mode === "register" ? "Criar conta e entrar" : "Entrar no workspace"}{!loading && <ArrowRight />}</Button>
           </form>
+          {!isMockMode && (
+            <div className="mt-5 space-y-2.5">
+              <div className="relative flex items-center py-1">
+                <div className="grow border-t" />
+                <span className="mx-3 shrink-0 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">ou continue com</span>
+                <div className="grow border-t" />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <Button type="button" variant="outline" className="h-10 gap-2 text-xs font-medium" disabled={loading} onClick={() => { setLoading(true); void startOAuth("github", "login").catch((err) => { showError(err); setLoading(false); }); }}>
+                  <Github className="h-4 w-4" />GitHub
+                </Button>
+                <Button type="button" variant="outline" className="h-10 gap-2 text-xs font-medium" disabled={loading} onClick={() => { setLoading(true); void startOAuth("google", "login").catch((err) => { showError(err); setLoading(false); }); }}>
+                  <span className="font-bold text-primary">G</span>Google
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="mt-5 flex items-start gap-2 rounded-lg bg-secondary/60 p-3 text-[10px] leading-4 text-muted-foreground"><LockKeyhole className="mt-0.5 h-3.5 w-3.5 shrink-0" />{isMockMode ? "Demonstração local: use a senha preenchida demo1234. Nenhuma credencial é enviada a um servidor." : "Autenticação JWT HS256 conectada ao servidor Core PM (PostgreSQL 16)."}</div>
         </div>
       </main>
