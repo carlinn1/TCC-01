@@ -3,20 +3,28 @@ export const formatNumber = (value: number, digits = 2) => new Intl.NumberFormat
   maximumFractionDigits: digits,
 }).format(value);
 
-export const formatDateTime = (value: string) => new Intl.DateTimeFormat("pt-BR", {
-  day: "2-digit",
-  month: "short",
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "UTC",
-}).format(new Date(value)).replace(".", "") + " UTC";
+export const formatDateTime = (value: string) => {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return "Agora";
+  return new Intl.DateTimeFormat("pt-BR", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "UTC",
+  }).format(date).replace(".", "") + " UTC";
+};
 
-export const formatDate = (value: string) => new Intl.DateTimeFormat("pt-BR", {
-  day: "2-digit",
-  month: "short",
-  year: "numeric",
-  timeZone: "UTC",
-}).format(new Date(value)).replaceAll(".", "");
+export const formatDate = (value: string) => {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("pt-BR", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(date).replaceAll(".", "");
+};
 
 export const formatDelta = (value: number, suffix = " d.u.") => `${value > 0 ? "+" : value < 0 ? "−" : ""}${formatNumber(Math.abs(value))}${suffix}`;
 
