@@ -51,4 +51,20 @@ O **Gêmeo Digital Governado** apoia gestores de software no acompanhamento tát
 
 ## 4. Provedores de LLM Suportados (`E07` / `E10`)
 - **Experimento confirmatório (Dimensão 5 — `E10`):** Modelo único **Llama-3** (`temperature = 0.0`) via adapter compatível com API OpenAI/Ollama.
-- **Desenvolvimento e testes integrados:** Suporte adicional via *adapter* para **Gemini 2.5 Flash** (`temperature = 0.0`, camada gratuita) e *stub* determinístico em testes automatizados (CI/TDD).
+- **Desenvolvimento e testes integrados:** Suporte adicional via *adapter* para **Gemini 2.5 Flash** (`temperature = 0.0`, camada gratuita, chave enviada via header `x-goog-api-key`) e *stub* determinístico em testes automatizados (CI/TDD).
+
+---
+
+## 5. Rotas e Fluxos Reais do MVP (`Codigo/sistema/`)
+- **Autenticação & Perfil (PostgreSQL 16):**
+  - `POST /api/v1/auth/register` — Cadastro com escolha de papel (`MANAGER`, `DEVELOPER`, `AUDITOR`) e senha `bcrypt` (8–72 bytes).
+  - `POST /api/v1/auth/login` & `GET /api/v1/auth/me` — Autenticação JWT HS256 com verificação anti-timing.
+  - `PATCH /api/v1/users/me` — Atualização de nome, cargo e avatar validado por *magic bytes* (PNG/JPEG/WebP ≤ 1 MB) armazenado em `users.avatar_data_url` (tela `/profile`).
+- **Projetos, Membros & Workspace Anti-IDOR:**
+  - `GET/POST /api/v1/projects`, `GET/POST /api/v1/projects/{id}/members` (convites por projeto em `project_members`).
+  - `GET /api/v1/projects/{id}/tasks`, `/dependencies`, `/simulations`, `/audit-logs`, `/audit-anchors` — Todos verificam associação de membro ao projeto (`403` fora do escopo).
+- **Integração GitHub Real (Criptografada):**
+  - `PUT /api/v1/projects/{id}/github` — Salva repositório e PAT/secret criptografados com AES-256-GCM em `project_github_integrations`.
+  - `POST /api/v1/projects/{id}/github/sync` — Sincroniza *issues* reais do GitHub com proteção anti-SSRF e anti-path-traversal.
+- **Assistente IA Governado:**
+  - `POST /api/v1/projects/{id}/ai/analyze` — Executa síntese de status, rascunho de riscos ou proposta *what-if* passando por sanitização em 5 estágios, rate limit (6/min) e classificador *fail-closed* (aba `/projects/$projectId/assistant` renderizada em texto puro).

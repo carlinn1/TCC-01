@@ -17,12 +17,75 @@ services:
       timeout: 5s
       retries: 10
 
+  core-pm:
+    build:
+      context: .
+      dockerfile: Dockerfile.core-pm
+    container_name: gdg-core-pm
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_MIGRATION_USER:-gdg_admin}:${POSTGRES_MIGRATION_PASSWORD:?set POSTGRES_MIGRATION_PASSWORD}@postgres:5432/${POSTGRES_DB:-gdg_tcc2}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?set SECRETS_ENCRYPTION_KEY}
+      AI_AGENT_URL: http://ai-agent:8090
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-stub}
+    ports:
+      - "8080:8080"
+    networks:
+      - core-net
+      - ai-isolated-net
+      - egress-net
+
+  sim-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.sim-worker
+    container_name: gdg-sim-worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_MIGRATION_USER:-gdg_admin}:${POSTGRES_MIGRATION_PASSWORD:?set POSTGRES_MIGRATION_PASSWORD}@postgres:5432/${POSTGRES_DB:-gdg_tcc2}?sslmode=disable
+    networks:
+      - core-net
+
+  ai-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.ai-agent
+    container_name: gdg-ai-agent
+    environment:
+      PORT: 8090
+      LLM_PROVIDER: ${LLM_PROVIDER:-stub}
+      LLM_PROXY_URL: http://llm-egress-proxy:8443
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    networks:
+      - ai-isolated-net
+
   llm-egress-proxy:
     image: alpine/socat:1.8.0.1
     container_name: gdg-llm-egress-proxy
     command: ["TCP-LISTEN:8443,fork,reuseaddr", "TCP:${LLM_UPSTREAM_HOST:-generativelanguage.googleapis.com}:${LLM_UPSTREAM_PORT:-443}"]
     networks:
       - ai-isolated-net
+      - egress-net
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080/api/v1}
+    container_name: gdg-web
+    depends_on:
+      - core-pm
+    ports:
+      - "3000:3000"
+    networks:
       - egress-net
 
 networks:

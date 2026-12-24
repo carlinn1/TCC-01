@@ -36,7 +36,7 @@ flowchart LR
 
 ---
 
-## 3. Esquema Relacional (PostgreSQL 16 — 11 Tabelas)
+## 3. Esquema Relacional (PostgreSQL 16 — 14 Tabelas)
 
 | Camada | Tabela | Chaves & Invariantes Críticos |
 | :--- | :--- | :--- |
@@ -51,6 +51,9 @@ flowchart LR
 | **Rastreabilidade** | `project_events` | PK `id`, FKs `project_id`, `task_id`; `delivery_id` (`UNIQUE`), `event_type`, `payload_meta` (`JSONB` sem PII), `observed_at`. |
 | **Auditoria** | `audit_logs` | PK `id` (`BIGSERIAL`), FK `project_id`; `prev_hash`, `hash` (SHA-256), `UNIQUE (project_id, prev_hash)`; `UPDATE`/`DELETE` revogados + trigger `BEFORE INSERT` com `pg_advisory_xact_lock(project_id)`. |
 | **Auditoria** | `audit_anchors` | PK `anchor_id`, FK `log_id`; `head_hash`, `anchored_at`, `auth_scheme` (`ED25519`), `signature`, `external_uri`. |
+| **Identidade (MVP)** | `users` | PK `id` (UUID); `email` (`UNIQUE`), `password_hash` (`bcrypt`), `full_name`, `role` (`MANAGER`, `DEVELOPER`, `AUDITOR`), `avatar_data_url` (PNG/JPEG/WebP ≤ 1 MB). |
+| **Identidade (MVP)** | `project_members` | PK `(project_id, user_id)`; `role` por projeto para isolamento anti-IDOR. |
+| **Integração (MVP)** | `project_github_integrations` | PK `project_id`; `repo_owner`, `repo_name`, `pat_encrypted` e `webhook_secret_encrypted` (AES-256-GCM). |
 
 ---
 
@@ -58,16 +61,26 @@ flowchart LR
 
 ```text
 Codigo/sistema/
-├── docker-compose.yml          # core-net, ai-isolated-net, postgres:16, proxy TLS
-├── migrations/                 # SQL das 11 tabelas, triggers e permissões
+├── docker-compose.yml          # Full-stack: postgres, core-pm, sim-worker, ai-agent, llm-egress-proxy, web
+├── Dockerfile.core-pm          # Build multi-stage non-root (Go 1.24 → Alpine 3.21)
+├── Dockerfile.sim-worker       # Build multi-stage non-root (Go 1.24 → Alpine 3.21)
+├── Dockerfile.ai-agent         # Build multi-stage non-root isolado (sem drivers SQL)
+├── migrations/                 # SQL das 14 tabelas (001–003), triggers SHA-256 e roles
 ├── cmd/
-│   ├── core-pm/                # Core PM Service (API REST, Webhooks, Fail-Closed, UI)
-│   ├── sim-worker/             # Simulation Worker (SKIP LOCKED + motor poc-engine)
-│   └── ai-agent/               # AI Agent Service (módulo Go isolado, sem driver SQL)
+│   ├── core-pm/                # Core PM Service (API REST, Auth/RBAC, Webhooks, Fail-Closed)
+│   ├── sim-worker/             # Simulation Worker (SKIP LOCKED + motor Monte Carlo)
+│   └── ai-agent/               # AI Agent Service (isolado em ai-isolated-net, sem driver SQL)
 ├── internal/
+│   ├── api/                    # Handlers REST (auth, workspace, github, ai, simulations)
+│   ├── auth/                   # JWT HS256, RBAC, bcrypt e validação de avatar por magic bytes
+│   ├── crypto/                 # Criptografia AES-256-GCM para segredos GitHub
 │   ├── domain/                 # Entidades, validação de DAG e regras de progresso
+│   ├── githubsync/             # Sincronizador de issues GitHub (anti-SSRF / anti-path-traversal)
 │   ├── audit/                  # Cadeia SHA-256, âncora Ed25519 e verificador CA2
-│   ├── governance/             # Allowlist NFKC 5 estágios, classificador, verificador numérico
-│   └── llm/                    # Adapter OpenAI/Ollama (Llama-3) + Gemini 2.5 Flash + Stub
-└── web/                        # Interface mínima anti-viés sob CSP estrita
+│   ├── governance/             # Allowlist NFKC 5 estágios, classificador fail-closed, verificador numérico
+│   ├── llm/                    # Adapter OpenAI/Ollama (Llama-3) + Gemini 2.5 Flash + Stub
+│   ├── simulation/             # Motor CPM + PERT-Beta + Monte Carlo + CRN + alertas RF12
+│   └── storage/                # Persistência PostgreSQL 16 via pgx/v5
+├── experiments/                # Pipelines experimentais Python (E08, E10)
+└── web/                        # Interface React 19 / TanStack Start + Dockerfile multi-stage
 ```
