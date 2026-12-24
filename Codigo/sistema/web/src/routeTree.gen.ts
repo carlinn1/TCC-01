@@ -21,6 +21,7 @@ import { Route as ProjectsProjectIdApprovalsRouteImport } from './routes/project
 import { Route as ProjectsProjectIdAssistantRouteImport } from './routes/projects/$projectId/assistant'
 import { Route as ProjectsProjectIdAuditRouteImport } from './routes/projects/$projectId/audit'
 import { Route as ProjectsProjectIdDraftRisksRouteImport } from './routes/projects/$projectId/draft-risks'
+import { Route as ProjectsProjectIdTeamRouteImport } from './routes/projects/$projectId/team'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -85,6 +86,11 @@ const ProjectsProjectIdDraftRisksRoute =
     path: '/draft-risks',
     getParentRoute: () => ProjectsProjectIdRoute,
   } as any)
+const ProjectsProjectIdTeamRoute = ProjectsProjectIdTeamRouteImport.update({
+  id: '/team',
+  path: '/team',
+  getParentRoute: () => ProjectsProjectIdRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -98,6 +104,7 @@ export interface FileRoutesByFullPath {
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
+  '/projects/$projectId/team': typeof ProjectsProjectIdTeamRoute
   '/projects/$projectId/': typeof ProjectsProjectIdIndexRoute
 }
 export interface FileRoutesByTo {
@@ -111,6 +118,7 @@ export interface FileRoutesByTo {
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
+  '/projects/$projectId/team': typeof ProjectsProjectIdTeamRoute
   '/projects/$projectId': typeof ProjectsProjectIdIndexRoute
 }
 export interface FileRoutesById {
@@ -126,6 +134,7 @@ export interface FileRoutesById {
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
+  '/projects/$projectId/team': typeof ProjectsProjectIdTeamRoute
   '/projects/$projectId/': typeof ProjectsProjectIdIndexRoute
 }
 export interface FileRouteTypes {
@@ -142,6 +151,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
     | '/projects/$projectId/draft-risks'
+    | '/projects/$projectId/team'
     | '/projects/$projectId/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -155,6 +165,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
     | '/projects/$projectId/draft-risks'
+    | '/projects/$projectId/team'
     | '/projects/$projectId'
   id:
     | '__root__'
@@ -169,6 +180,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
     | '/projects/$projectId/draft-risks'
+    | '/projects/$projectId/team'
     | '/projects/$projectId/'
   fileRoutesById: FileRoutesById
 }
@@ -268,6 +280,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProjectsProjectIdDraftRisksRouteImport
       parentRoute: typeof ProjectsProjectIdRoute
     }
+    '/projects/$projectId/team': {
+      id: '/projects/$projectId/team'
+      path: '/team'
+      fullPath: '/projects/$projectId/team'
+      preLoaderRoute: typeof ProjectsProjectIdTeamRouteImport
+      parentRoute: typeof ProjectsProjectIdRoute
+    }
   }
 }
 
@@ -276,6 +295,7 @@ interface ProjectsProjectIdRouteChildren {
   ProjectsProjectIdAssistantRoute: typeof ProjectsProjectIdAssistantRoute
   ProjectsProjectIdAuditRoute: typeof ProjectsProjectIdAuditRoute
   ProjectsProjectIdDraftRisksRoute: typeof ProjectsProjectIdDraftRisksRoute
+  ProjectsProjectIdTeamRoute: typeof ProjectsProjectIdTeamRoute
   ProjectsProjectIdIndexRoute: typeof ProjectsProjectIdIndexRoute
 }
 
@@ -284,6 +304,7 @@ const ProjectsProjectIdRouteChildren: ProjectsProjectIdRouteChildren = {
   ProjectsProjectIdAssistantRoute: ProjectsProjectIdAssistantRoute,
   ProjectsProjectIdAuditRoute: ProjectsProjectIdAuditRoute,
   ProjectsProjectIdDraftRisksRoute: ProjectsProjectIdDraftRisksRoute,
+  ProjectsProjectIdTeamRoute: ProjectsProjectIdTeamRoute,
   ProjectsProjectIdIndexRoute: ProjectsProjectIdIndexRoute,
 }
 

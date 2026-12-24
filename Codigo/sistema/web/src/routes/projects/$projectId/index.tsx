@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { AlertTriangle, ArrowRight, CheckCircle2, ChevronLeft, ChevronRight, CircleGauge, Github, Play, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { z } from "zod";
@@ -7,6 +8,7 @@ import { DistributionChart } from "@/components/distribution-chart";
 import { NewDependencyDialog, NewTaskDialog } from "@/components/project-dialogs";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { apiRequest, isMockMode } from "@/lib/api-client";
 import { useDemo } from "@/lib/demo-store";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -29,7 +31,8 @@ function DashboardPage() {
   const { projectId } = Route.useParams();
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
-  const { state, runSimulation, runningSimulationId } = useDemo();
+  const { state, runSimulation, runningSimulationId, loadProjectDetails } = useDemo();
+  const [syncingGitHub, setSyncingGitHub] = useState(false);
   const project = state.projects.find((item) => item.id === projectId);
   const tasks = state.tasks.filter((task) => task.projectId === projectId);
   const page = Math.max(1, search.page ?? 1);
@@ -46,9 +49,41 @@ function DashboardPage() {
     catch (error) { showError(error); }
   };
 
+  const syncGitHubNow = async () => {
+    if (isMockMode || !project) return;
+    setSyncingGitHub(true);
+    try {
+      await apiRequest(`/api/v1/projects/${project.id}/github/sync`, { method: "POST" });
+      await loadProjectDetails(project.id);
+      toast.success("Repositório GitHub sincronizado com sucesso.");
+    } catch (error) {
+      showError(error);
+    } finally {
+      setSyncingGitHub(false);
+    }
+  };
+
   return (
     <>
-      <PageHeader eyebrow={`${project.code} · Dashboard tático`} title={project.name} description={`Meta contratual de ${formatNumber(project.targetDays)} dias úteis · ${project.description}`} actions={<Button onClick={simulate} disabled={running}>{running ? <RefreshCw className="animate-spin" /> : <Play />}{running ? "Simulando 100 mil cenários…" : "Executar nova simulação"}</Button>} />
+      <PageHeader
+        eyebrow={`${project.code} · Dashboard tático`}
+        title={project.name}
+        description={`Meta contratual de ${formatNumber(project.targetDays)} dias úteis · ${project.description}`}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {!isMockMode && (
+              <Button variant="outline" onClick={syncGitHubNow} disabled={syncingGitHub}>
+                <Github className="h-4 w-4" />
+                {syncingGitHub ? "Sincronizando…" : "Sincronizar GitHub"}
+              </Button>
+            )}
+            <Button onClick={simulate} disabled={running}>
+              {running ? <RefreshCw className="animate-spin" /> : <Play />}
+              {running ? "Simulando 100 mil cenários…" : "Executar nova simulação"}
+            </Button>
+          </div>
+        }
+      />
       <div className="mb-5 flex flex-wrap items-center gap-2 rounded-xl border bg-card px-4 py-3 text-[11px]">
         <span className="rounded-md bg-secondary px-2 py-1 font-mono text-[10px]">state_version: <strong>v{project.stateVersion}</strong></span><span className="rounded-md bg-secondary px-2 py-1 font-mono text-[10px]">baseline_version: <strong>v{project.baselineVersion}</strong></span><span className="mx-1 h-4 w-px bg-border" /><span className="flex items-center gap-1.5 text-muted-foreground"><Github className="h-3.5 w-3.5" />{project.repository}</span><span className="flex items-center gap-1.5 text-success"><span className="h-1.5 w-1.5 rounded-full bg-success" />Sincronizado · {formatDateTime(project.lastSyncAt)}</span>
       </div>

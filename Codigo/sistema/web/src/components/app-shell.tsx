@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Bell, Boxes, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Github, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sparkles, Sun, User, X } from "lucide-react";
+import { Bell, Boxes, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Github, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sparkles, Sun, User, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { Logo, LogoMark } from "@/components/logo";
 import { RoleBadge } from "@/components/common";
@@ -34,6 +34,9 @@ function ProjectNavigation({ projectId, onNavigate }: { projectId: string; onNav
       </Link>
       <Link to="/projects/$projectId/audit" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
         <FileClock className="h-4 w-4" />Eventos e auditoria
+      </Link>
+      <Link to="/projects/$projectId/team" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
+        <Users className="h-4 w-4" />Equipe &amp; GitHub
       </Link>
     </nav>
   );
