@@ -21,14 +21,14 @@ const (
 
 // LogEntry represents an immutable record in audit_logs.
 type LogEntry struct {
-	ProjectID        string
-	Seq              int64
-	Timestamp        time.Time
-	ActorID          string
-	ActionType       string
-	PayloadCanonical string
-	PrevHash         string
-	Hash             string
+	ProjectID        string    `json:"project_id"`
+	Seq              int64     `json:"seq"`
+	Timestamp        time.Time `json:"timestamp"`
+	ActorID          string    `json:"actor_id"`
+	ActionType       string    `json:"action_type"`
+	PayloadCanonical string    `json:"payload_canonical"`
+	PrevHash         string    `json:"prev_hash"`
+	Hash             string    `json:"hash"`
 }
 
 // CanonicalJSON produces a deterministic, compact JSON string without HTML escaping.

@@ -237,7 +237,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       .then((apiProjects) => {
         if (cancelled) return;
         const mapped = Array.isArray(apiProjects) ? apiProjects.map(mapApiProjectToProject) : [];
-        setState({ ...createEmptyState(), projects: mapped });
+        setState((current) => ({ ...current, projects: mapped }));
       })
       .catch(() => {
         if (!cancelled) setState(createEmptyState());
@@ -450,12 +450,12 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         id: `${projectId}-log-${l.seq}`,
         projectId: l.project_id || projectId,
         seq: l.seq,
-        createdAt: l.timestamp,
-        actorId: l.actor_id,
-        actionType: l.action_type,
-        payloadCanonical: l.payload_canonical,
-        prevHash: l.prev_hash,
-        hash: l.hash,
+        createdAt: l.timestamp || new Date().toISOString(),
+        actorId: l.actor_id || "system",
+        actionType: l.action_type || "AUDIT_EVENT",
+        payloadCanonical: l.payload_canonical || "{}",
+        prevHash: l.prev_hash || "",
+        hash: l.hash || "",
       }));
       const mappedEvents = (Array.isArray(eventsRes) ? eventsRes : []).map((e) => {
         let meta: Record<string, string | number> = {};

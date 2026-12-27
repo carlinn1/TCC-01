@@ -39,6 +39,9 @@ func TestGitHubSyncerExtractsCheckboxesAndNotPlanned(t *testing.T) {
 	if tasks[2].Status != domain.StatusDone || tasks[2].ProgressC != 1.0 {
 		t.Fatalf("expected DONE/1.0 for completed, got %+v", tasks[2])
 	}
+	if len(tasks[0].ID) != 36 || tasks[0].ID != deterministicTaskUUID("p1", 10) {
+		t.Fatalf("expected deterministic 36-char UUID for PG16 tasks.id, got %q", tasks[0].ID)
+	}
 }
 
 func TestValidateRepoRefRejectsPathTraversal(t *testing.T) {

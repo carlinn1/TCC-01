@@ -2,6 +2,7 @@ package githubsync
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,6 +137,14 @@ func (c *Client) doGet(req *http.Request) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, MaxGitHubBodyBytes))
 }
 
+func deterministicTaskUUID(projectID string, issueNum int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:gh-issue:%d", projectID, issueNum)))
+	sum[6] = (sum[6] & 0x0f) | 0x50 // version 5
+	sum[8] = (sum[8] & 0x3f) | 0x80 // RFC 4122 variant
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
+
 func mapIssuesToTasks(projectID string, raw []byte) ([]domain.Task, error) {
 	var issues []ghIssueDTO
 	if err := json.Unmarshal(raw, &issues); err != nil {
@@ -145,7 +154,7 @@ func mapIssuesToTasks(projectID string, raw []byte) ([]domain.Task, error) {
 	for _, iss := range issues {
 		status, prog := deriveStatusAndProgress(iss)
 		out = append(out, domain.Task{
-			ID:             fmt.Sprintf("gh-%d", iss.Number),
+			ID:             deterministicTaskUUID(projectID, iss.Number),
 			ProjectID:      projectID,
 			ExternalKey:    fmt.Sprintf("#%d", iss.Number),
 			TitleSanitized: domain.TruncateCodepoints(strings.TrimSpace(iss.Title), domain.MaxTitleCodepoints),

@@ -1,12 +1,15 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/crypto"
 	"github.com/carlinn1/tcc-sistema/internal/githubsync"
+	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
 type githubConfigReq struct {
@@ -104,7 +107,26 @@ func (s *Server) handleSyncGitHub(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.Unlock()
 	if s.pg != nil {
 		for _, t := range tasks {
-			_ = s.pg.UpsertTask(r.Context(), t)
+			if err := s.pg.UpsertTask(r.Context(), t); err != nil {
+				writeErr(w, http.StatusInternalServerError, "failed to persist synced tasks")
+				return
+			}
+		}
+		metaBytes, _ := json.Marshal(map[string]any{
+			"repo":         cfg.RepoOwner + "/" + cfg.RepoName,
+			"synced_tasks": len(tasks),
+			"source":       "manual_sync",
+		})
+		_ = s.pg.InsertProjectEvent(r.Context(), storage.ProjectEventRecord{
+			ID:          newUUIDv4(),
+			ProjectID:   projectID,
+			DeliveryID:  fmt.Sprintf("sync-%d", now.UnixNano()),
+			EventType:   "github.sync",
+			PayloadMeta: string(metaBytes),
+			ObservedAt:  now,
+		})
+		if claims, ok := auth.ClaimsFromContext(r.Context()); ok {
+			_ = s.pg.InsertAuditLog(r.Context(), projectID, claims.Sub, "GITHUB_SYNC", string(metaBytes))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"synced_tasks": len(tasks), "sync_status": "SYNCED"})
