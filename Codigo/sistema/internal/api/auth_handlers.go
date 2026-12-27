@@ -53,8 +53,9 @@ type profilePatchReq struct {
 }
 
 type inviteMemberReq struct {
-	Email string    `json:"email"`
-	Role  auth.Role `json:"role"`
+	Email          string    `json:"email"`
+	GitHubUsername string    `json:"github_username"`
+	Role           auth.Role `json:"role"`
 }
 
 func decodeStrictJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
@@ -234,14 +235,62 @@ func (s *Server) handleInviteMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid invite payload")
 		return
 	}
-	email, err := auth.NormalizeEmail(req.Email)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if req.Role != auth.RoleManager && req.Role != auth.RoleDeveloper && req.Role != auth.RoleAuditor {
+		writeErr(w, http.StatusBadRequest, "invalid role")
 		return
 	}
-	target, err := s.users.GetUserByEmail(r.Context(), email)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "user not found")
+	var target storage.UserRecord
+	if strings.TrimSpace(req.Email) != "" {
+		email, err := auth.NormalizeEmail(req.Email)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		target, err = s.users.GetUserByEmail(r.Context(), email)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "user not found")
+			return
+		}
+	} else if strings.TrimSpace(req.GitHubUsername) != "" {
+		login, err := auth.ValidateGitHubUsername(req.GitHubUsername)
+		if err != nil || login == "" {
+			writeErr(w, http.StatusBadRequest, "invalid github_username")
+			return
+		}
+		// Prefer existing member linked to this GitHub login, else lookup/pre-provision noreply user.
+		var found bool
+		if members, err := s.users.ListProjectMembers(r.Context(), projectID); err == nil {
+			for _, m := range members {
+				if strings.EqualFold(m.GitHubUsername, login) {
+					if u, uErr := s.users.GetUserByID(r.Context(), m.UserID); uErr == nil {
+						target = u
+						found = true
+						break
+					}
+				}
+			}
+		}
+		if !found {
+			noreply := strings.ToLower(login) + "@users.noreply.github.com"
+			if u, uErr := s.users.GetUserByEmail(r.Context(), noreply); uErr == nil {
+				target = u
+			} else {
+				created, cErr := s.users.CreateUser(r.Context(), storage.UserRecord{
+					Name:           "@" + login,
+					Email:          noreply,
+					PasswordHash:   oauthOnlyPasswordSentinel,
+					Role:           auth.RoleAuditor,
+					GitHubUsername: login,
+				})
+				if cErr != nil {
+					writeErr(w, http.StatusInternalServerError, "failed to provision github collaborator")
+					return
+				}
+				target = created
+			}
+		}
+	} else {
+		writeErr(w, http.StatusBadRequest, "email or github_username is required")
 		return
 	}
 	if req.Role != auth.RoleManager {
@@ -263,7 +312,7 @@ func (s *Server) handleInviteMember(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	member := storage.ProjectMember{
-		ProjectID: projectID, UserID: target.ID, Name: target.Name, Email: target.Email, Role: req.Role,
+		ProjectID: projectID, UserID: target.ID, Name: target.Name, Email: target.Email, Role: req.Role, GitHubUsername: target.GitHubUsername,
 	}
 	if err := s.users.UpsertProjectMember(r.Context(), member, claims.Sub); err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to add member")

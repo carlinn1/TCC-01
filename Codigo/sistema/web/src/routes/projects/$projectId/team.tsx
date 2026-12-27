@@ -1,9 +1,10 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { Github, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { AlertTriangle, Github, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader, RoleBadge, showError } from "@/components/common";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -35,6 +36,20 @@ interface GitHubCollaboratorItem {
   derived_role: Role;
 }
 
+interface PendingRoleChange {
+  label: string;
+  email?: string;
+  github_username?: string;
+  nextRole: Role;
+  isSelf: boolean;
+}
+
+const ROLE_LABELS: Record<Role, string> = {
+  MANAGER: "Gestor",
+  DEVELOPER: "Desenvolvedor",
+  AUDITOR: "Auditor",
+};
+
 function TeamPage() {
   const { projectId } = Route.useParams();
   const { state, session } = useDemo();
@@ -46,6 +61,7 @@ function TeamPage() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<Role>("DEVELOPER");
   const [submitting, setSubmitting] = useState(false);
+  const [pendingChange, setPendingChange] = useState<PendingRoleChange | null>(null);
   const id = useId();
 
   const loadData = async () => {
@@ -89,19 +105,29 @@ function TeamPage() {
     }
   };
 
-  const handleChangeMemberRole = async (email: string, nextRole: Role) => {
+  const requestMemberRoleChange = (email: string, label: string, nextRole: Role) => {
     const isSelf = session?.email.toLowerCase() === email.toLowerCase();
-    const msg = isSelf
-      ? `Atenção: você está alterando seu PRÓPRIO cargo para ${nextRole}. Se houver outro Gestor, você perderá permissões administrativas neste projeto. Confirmar?`
-      : `Confirmar alteração do cargo de ${email} para ${nextRole}?`;
-    if (!window.confirm(msg)) return;
+    setPendingChange({ label, email, nextRole, isSelf });
+  };
+
+  const requestCollaboratorRoleChange = (login: string, nextRole: Role) => {
+    const isSelf = (session?.githubUsername ?? "").toLowerCase() === login.toLowerCase();
+    setPendingChange({ label: `@${login}`, github_username: login, nextRole, isSelf });
+  };
+
+  const confirmRoleChange = async () => {
+    if (!pendingChange) return;
     setSubmitting(true);
     try {
+      const payload = pendingChange.email
+        ? { email: pendingChange.email, role: pendingChange.nextRole }
+        : { github_username: pendingChange.github_username, role: pendingChange.nextRole };
       await apiRequest(`/api/v1/projects/${projectId}/members`, {
         method: "POST",
-        body: JSON.stringify({ email, role: nextRole }),
+        body: JSON.stringify(payload),
       });
-      toast.success(`Papel de ${email} atualizado para ${nextRole}.`);
+      toast.success(`Papel de ${pendingChange.label} atualizado para ${ROLE_LABELS[pendingChange.nextRole]}.`);
+      setPendingChange(null);
       await loadData();
     } catch (error) {
       showError(error);
@@ -148,7 +174,7 @@ function TeamPage() {
                     </div>
                   </div>
                   {isManager && !isMockMode ? (
-                    <Select value={m.role} disabled={submitting} onValueChange={(v) => void handleChangeMemberRole(m.email, v as Role)}>
+                    <Select value={m.role} disabled={submitting} onValueChange={(v) => requestMemberRoleChange(m.email, m.name || m.email, v as Role)}>
                       <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="MANAGER">Gestor</SelectItem>
@@ -213,21 +239,93 @@ function TeamPage() {
             <p className="text-xs text-muted-foreground">Nenhum colaborador retornado pela API do GitHub para este repositório.</p>
           ) : (
             <div className="space-y-2">
-              {collaborators.map((c) => (
-                <div key={c.login} className="flex items-center justify-between gap-3 rounded-lg border bg-background p-3">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-secondary font-mono text-[11px] font-semibold">
-                      {c.login.slice(0, 2).toUpperCase()}
+              {collaborators.map((c) => {
+                const linkedMember = members.find((m) => (m.github_username ?? "").toLowerCase() === c.login.toLowerCase());
+                const effectiveRole = linkedMember?.role ?? c.derived_role;
+                return (
+                  <div key={c.login} className="flex items-center justify-between gap-3 rounded-lg border bg-background p-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-secondary font-mono text-[11px] font-semibold">
+                        {c.login.slice(0, 2).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-xs font-medium">@{c.login}</div>
+                        <div className="truncate text-[11px] text-muted-foreground">
+                          {linkedMember ? "Membro ativo no projeto" : "Derivado do repositório GitHub"}
+                        </div>
+                      </div>
                     </div>
-                    <span className="truncate font-mono text-xs font-medium">@{c.login}</span>
+                    {isManager && !isMockMode ? (
+                      <Select
+                        value={effectiveRole}
+                        disabled={submitting}
+                        onValueChange={(v) => requestCollaboratorRoleChange(c.login, v as Role)}
+                      >
+                        <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="MANAGER">Gestor</SelectItem>
+                          <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
+                          <SelectItem value="AUDITOR">Auditor</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <RoleBadge role={effectiveRole} />
+                    )}
                   </div>
-                  <RoleBadge role={c.derived_role} />
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
       </div>
+
+      <Dialog open={pendingChange !== null} onOpenChange={(open) => { if (!open && !submitting) setPendingChange(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              {pendingChange?.isSelf ? (
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+              ) : (
+                <ShieldCheck className="h-4 w-4 text-primary" />
+              )}
+              {pendingChange?.isSelf ? "Confirmar alteração do seu cargo" : "Confirmar alteração de cargo"}
+            </DialogTitle>
+            <DialogDescription className="pt-1 text-xs leading-relaxed">
+              {pendingChange?.isSelf ? (
+                <>
+                  Você está alterando seu <strong className="text-foreground">próprio cargo</strong> neste projeto para{" "}
+                  <strong className="text-foreground">{ROLE_LABELS[pendingChange.nextRole]}</strong>. Se houver outro Gestor ativo, você perderá permissões administrativas.
+                </>
+              ) : (
+                <>
+                  Deseja definir o cargo de <strong className="text-foreground">{pendingChange?.label}</strong> neste projeto como{" "}
+                  <strong className="text-foreground">{pendingChange ? ROLE_LABELS[pendingChange.nextRole] : ""}</strong>?
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          {pendingChange && (
+            <div className="flex items-center justify-between rounded-lg border bg-muted/40 px-3 py-2.5 text-xs">
+              <span className="text-muted-foreground">Novo papel no projeto</span>
+              <RoleBadge role={pendingChange.nextRole} />
+            </div>
+          )}
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => setPendingChange(null)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={pendingChange?.isSelf ? "destructive" : "default"}
+              disabled={submitting}
+              onClick={() => void confirmRoleChange()}
+            >
+              {submitting ? "Aplicando…" : "Confirmar alteração"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

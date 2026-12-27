@@ -73,4 +73,10 @@ func TestProfileUpdateMassAssignmentAvatarAndIDOR(t *testing.T) {
 	if demoteSelf.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when demoting last project MANAGER, got %d", demoteSelf.Code)
 	}
+
+	// MgrA can assign role to a GitHub collaborator by github_username (pre-provisions user) -> 201
+	ghAssign := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/members", sessA.Token, `{"github_username":"paulocerqr","role":"AUDITOR"}`})
+	if ghAssign.Code != http.StatusCreated {
+		t.Fatalf("expected 201 when assigning role by github_username, got %d: %s", ghAssign.Code, ghAssign.Body.String())
+	}
 }
