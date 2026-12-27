@@ -197,7 +197,11 @@ func (g *GeminiClient) GenerateJSON(ctx context.Context, systemPrompt, userPromp
 	payload := map[string]any{
 		"systemInstruction": map[string]any{"parts": []map[string]string{{"text": systemPrompt}}},
 		"contents":          []map[string]any{{"role": "user", "parts": []map[string]string{{"text": userPrompt}}}},
-		"generationConfig":  map[string]any{"temperature": 0.0, "maxOutputTokens": DefaultMaxTokens},
+		"generationConfig": map[string]any{
+			"temperature":      0.0,
+			"maxOutputTokens":  DefaultMaxTokens,
+			"responseMimeType": "application/json",
+		},
 	}
 	buf, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(buf))
@@ -225,7 +229,14 @@ func extractGeminiText(raw []byte) (string, error) {
 	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
 		return "", errors.New("invalid gemini response")
 	}
-	return resp.Candidates[0].Content.Parts[0].Text, nil
+	text := strings.TrimSpace(resp.Candidates[0].Content.Parts[0].Text)
+	if strings.HasPrefix(text, "```") {
+		if idx := strings.Index(text, "\n"); idx >= 0 {
+			text = strings.TrimSpace(text[idx+1:])
+		}
+		text = strings.TrimSpace(strings.TrimSuffix(text, "```"))
+	}
+	return text, nil
 }
 
 func executeLimited(client *http.Client, req *http.Request) ([]byte, error) {

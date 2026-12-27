@@ -88,7 +88,7 @@ export function NewProjectDialog() {
 }
 
 export function NewTaskDialog({ projectId, nextKey, task }: { projectId: string; nextKey: number; task?: Task }) {
-  const { session, createTask } = useDemo();
+  const { state, session, createTask } = useDemo();
   const [open, setOpen] = useState(false);
   const [externalKey, setExternalKey] = useState(task?.externalKey ?? `#${nextKey}`);
   const [title, setTitle] = useState(task?.titleSanitized ?? "");
@@ -99,7 +99,8 @@ export function NewTaskDialog({ projectId, nextKey, task }: { projectId: string;
   const [pessimistic, setPessimistic] = useState(String(task?.pessimistic ?? 4));
   const [error, setError] = useState<string | null>(null);
   const id = useId();
-  const allowed = can(session?.role ?? null, "EDIT_TASKS");
+  const effectiveRole = state.projects.find((p) => p.id === projectId)?.userRole ?? session?.role ?? null;
+  const allowed = can(effectiveRole, "EDIT_TASKS");
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -180,12 +181,13 @@ export function NewTaskDialog({ projectId, nextKey, task }: { projectId: string;
 }
 
 export function NewDependencyDialog({ projectId, tasks }: { projectId: string; tasks: Task[] }) {
-  const { session, addDependency } = useDemo();
+  const { state, session, addDependency } = useDemo();
   const [open, setOpen] = useState(false);
   const [predecessor, setPredecessor] = useState("");
   const [successor, setSuccessor] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const allowed = can(session?.role ?? null, "MANAGE_DEPENDENCIES");
+  const effectiveRole = state.projects.find((p) => p.id === projectId)?.userRole ?? session?.role ?? null;
+  const allowed = can(effectiveRole, "MANAGE_DEPENDENCIES");
 
   const submit = (event: FormEvent) => {
     event.preventDefault();

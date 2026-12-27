@@ -30,7 +30,7 @@ interface AIAnalyzeResponse {
 
 function AssistantPage() {
   const { projectId } = Route.useParams();
-  const { state } = useDemo();
+  const { state, loadProjectDetails } = useDemo();
   const project = state.projects.find((item) => item.id === projectId);
   const [loadingMode, setLoadingMode] = useState<string | null>(null);
   const [result, setResult] = useState<AIAnalyzeResponse | null>(null);
@@ -46,6 +46,7 @@ function AssistantPage() {
           body: JSON.stringify({ mode }),
         });
         setResult(res);
+        await loadProjectDetails(projectId);
       } else {
         setResult({
           status: mode === "what_if" ? "PENDING_APPROVAL" : "ALLOWED_CAT1",

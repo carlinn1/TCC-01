@@ -32,7 +32,8 @@ func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompt := s.buildSanitizedAllowlistPrompt(projectID, req.Mode)
-	rawResp, err := s.llmClient.GenerateJSON(r.Context(), "Return strict JSON matching the static governance catalog.", prompt)
+	sysPrompt := `Return ONLY a single raw JSON object (no markdown, no code fences, no extra keys) matching: {"action_type":"GENERATE_STATUS_SUMMARY","summary_text":"<concise Portuguese tactical analysis <= 240 chars>"}. Allowed action_type values: GENERATE_STATUS_SUMMARY (for mode=summary), CREATE_DRAFT_RISK (for mode=draft_risk), UPDATE_TASK_ESTIMATES (for mode=what_if).`
+	rawResp, err := s.llmClient.GenerateJSON(r.Context(), sysPrompt, prompt)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "llm upstream unavailable")
 		return

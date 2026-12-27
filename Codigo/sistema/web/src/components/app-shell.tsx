@@ -131,7 +131,7 @@ export function AppShell({ children, projectId }: { children: ReactNode; project
             ) : (
               <div className="grid h-8 w-8 place-items-center rounded-full bg-secondary text-[11px] font-semibold">{session.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</div>
             )}
-            <div className="hidden md:block"><div className="max-w-32 truncate text-xs font-medium">{session.name}</div><RoleBadge role={session.role} className="mt-0.5 border-0 bg-transparent p-0" /></div>
+            <div className="hidden md:block"><div className="max-w-32 truncate text-xs font-medium">{session.name}</div><RoleBadge role={project?.userRole ?? session.role} className="mt-0.5 border-0 bg-transparent p-0" /></div>
           </Link>
           <Button variant="ghost" size="icon-sm" onClick={() => { logout(); void navigate({ to: "/login" }); }} aria-label="Sair" title="Encerrar sessão"><LogOut /></Button>
         </header>
