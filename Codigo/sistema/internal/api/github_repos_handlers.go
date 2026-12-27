@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
@@ -208,6 +209,17 @@ func (s *Server) handleImportGitHubRepo(w http.ResponseWriter, r *http.Request) 
 	}, user.ID)
 
 	importedTasks := s.importInitialGitHubIssues(r.Context(), tok, projectID, req.RepoOwner, req.RepoName)
+	s.appendAuditEvent(projectID, user.ID, "GITHUB_REPO_IMPORTED", fmt.Sprintf(`{"repository":"%s","imported_tasks":%d}`, repo.FullName, importedTasks))
+	if s.pg != nil {
+		_ = s.pg.InsertProjectEvent(r.Context(), storage.ProjectEventRecord{
+			ID:          newUUIDv4(),
+			ProjectID:   projectID,
+			DeliveryID:  "import-" + projectID,
+			EventType:   "PR_READY_FOR_REVIEW",
+			PayloadMeta: fmt.Sprintf(`{"repository":"%s","imported_tasks":%d}`, repo.FullName, importedTasks),
+			ObservedAt:  time.Now().UTC(),
+		})
+	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"project":        project,
@@ -277,6 +289,12 @@ func (s *Server) handleListGitHubCollaborators(w http.ResponseWriter, r *http.Re
 	s.store.mu.RLock()
 	cfg, ok := s.store.github[projectID]
 	s.store.mu.RUnlock()
+	if !ok && s.pg != nil {
+		if pgCfg, err := s.pg.GetGitHubIntegration(r.Context(), projectID); err == nil && pgCfg.RepoOwner != "" && pgCfg.RepoName != "" {
+			cfg = storedGitHubIntegration{RepoOwner: pgCfg.RepoOwner, RepoName: pgCfg.RepoName, AccessTokenEnc: pgCfg.AccessTokenEnc, SyncStatus: pgCfg.SyncStatus}
+			ok = true
+		}
+	}
 	if !ok {
 		writeErr(w, http.StatusNotFound, "github integration not configured for this project")
 		return

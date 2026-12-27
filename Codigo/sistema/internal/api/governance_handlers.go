@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -61,6 +62,9 @@ func (s *Server) appendAuditEvent(projectID, actorID, actionType, payloadCanonic
 	}
 	entry.Hash = audit.ComputeEntryHash(entry)
 	s.store.auditLogs[projectID] = append(logs, entry)
+	if s.pg != nil {
+		_ = s.pg.InsertAuditLog(context.Background(), projectID, actorID, actionType, payloadCanonical)
+	}
 	return entry
 }
 

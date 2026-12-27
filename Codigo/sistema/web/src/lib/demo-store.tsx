@@ -70,6 +70,15 @@ interface ApiDraftRisk {
   expires_at: string;
 }
 
+interface ApiProjectEvent {
+  id: string;
+  project_id: string;
+  delivery_id: string;
+  event_type: "PR_READY_FOR_REVIEW" | "PR_MERGED" | "PR_ABANDONED" | "ISSUE_CANCELLED" | "CI_FAILURE";
+  payload_meta: string;
+  observed_at: string;
+}
+
 interface ApiAuditLog {
   project_id: string;
   seq: number;
@@ -360,12 +369,13 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     },
     loadProjectDetails: async (projectId) => {
       if (isMockMode || !session?.token || !projectId) return;
-      const [tasksRes, depsRes, propsRes, draftsRes, logsRes] = await Promise.all([
+      const [tasksRes, depsRes, propsRes, draftsRes, logsRes, eventsRes] = await Promise.all([
         apiRequest<{ items?: ApiTask[] } | ApiTask[]>(`/api/v1/projects/${projectId}/tasks?limit=100&offset=0`).catch(() => []),
         apiRequest<ApiDependency[]>(`/api/v1/projects/${projectId}/dependencies`).catch(() => []),
         apiRequest<ApiProposal[]>(`/api/v1/projects/${projectId}/proposals`).catch(() => []),
         apiRequest<ApiDraftRisk[]>(`/api/v1/projects/${projectId}/draft-risks`).catch(() => []),
         apiRequest<ApiAuditLog[]>(`/api/v1/projects/${projectId}/audit-logs`).catch(() => []),
+        apiRequest<ApiProjectEvent[]>(`/api/v1/projects/${projectId}/events`).catch(() => []),
       ]);
       const rawTasks = Array.isArray(tasksRes) ? tasksRes : (tasksRes.items ?? []);
       const mappedTasks = rawTasks.map((t) => ({
@@ -434,6 +444,22 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         prevHash: l.prev_hash,
         hash: l.hash,
       }));
+      const mappedEvents = (Array.isArray(eventsRes) ? eventsRes : []).map((e) => {
+        let meta: Record<string, string | number> = {};
+        try {
+          meta = JSON.parse(e.payload_meta) as Record<string, string | number>;
+        } catch {
+          meta = { raw: e.payload_meta };
+        }
+        return {
+          id: e.id,
+          projectId: e.project_id || projectId,
+          deliveryId: e.delivery_id,
+          type: e.event_type,
+          observedAt: e.observed_at,
+          payloadMeta: meta,
+        };
+      });
       setState((current) => ({
         ...current,
         tasks: [...current.tasks.filter((t) => t.projectId !== projectId), ...mappedTasks],
@@ -441,6 +467,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         proposals: [...current.proposals.filter((p) => p.projectId !== projectId), ...mappedProposals],
         draftRisks: [...current.draftRisks.filter((d) => d.projectId !== projectId), ...mappedDrafts],
         auditLogs: [...current.auditLogs.filter((l) => l.projectId !== projectId), ...mappedLogs],
+        events: [...current.events.filter((ev) => ev.projectId !== projectId), ...mappedEvents],
       }));
     },
     updateProfile: async (input) => {
@@ -664,19 +691,26 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       setRunningSimulationId(null);
     },
     approveProposal: (proposalId, confirmed, justification) => {
-      requirePermission("APPROVE_PROPOSALS");
       const proposal = state.proposals.find((item) => item.id === proposalId);
       const project = proposal ? state.projects.find((item) => item.id === proposal.projectId) : null;
       if (!proposal || !project || !session) throw new ApiError(404, "Proposta não encontrada.");
+      const effectiveRole = project.userRole ?? session.role;
+      requirePermission("APPROVE_PROPOSALS", project.id);
       const reason = approvalBlockReason(
         proposal,
         project.stateVersion,
         project.scenario?.p85 ?? 0,
-        session.role,
+        effectiveRole,
         confirmed,
         justification,
       );
       if (reason) throw new ApiError(400, reason);
+      if (!isMockMode) {
+        void apiRequest(`/api/v1/projects/${project.id}/proposals/${proposalId}/decide`, {
+          method: "POST",
+          body: JSON.stringify({ decision: "APPROVED", justification }),
+        }).catch(() => {});
+      }
       setState((current) => {
         const nextStateVersion = project.stateVersion + 1;
         const nextLog = {

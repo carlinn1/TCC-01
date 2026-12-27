@@ -22,6 +22,16 @@ type AnchorRecord struct {
 	ExternalURI string    `json:"external_uri"`
 }
 
+// ProjectEventRecord represents a sanitized GitHub/CI event in project_events.
+type ProjectEventRecord struct {
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	DeliveryID  string    `json:"delivery_id"`
+	EventType   string    `json:"event_type"`
+	PayloadMeta string    `json:"payload_meta"`
+	ObservedAt  time.Time `json:"observed_at"`
+}
+
 // GitHubIntegrationRecord represents a persisted encrypted GitHub repo link.
 type GitHubIntegrationRecord struct {
 	ProjectID        string
@@ -58,6 +68,22 @@ ON CONFLICT (pred_id, succ_id) DO NOTHING`
 INSERT INTO project_github_integrations (project_id, repo_owner, repo_name, access_token_enc, webhook_secret_enc, sync_status, last_sync_at)
 VALUES ($1, $2, $3, $4, $5, 'SYNCED', now())
 ON CONFLICT (project_id) DO UPDATE SET repo_owner = EXCLUDED.repo_owner, repo_name = EXCLUDED.repo_name, access_token_enc = EXCLUDED.access_token_enc, webhook_secret_enc = EXCLUDED.webhook_secret_enc, sync_status = 'SYNCED', last_sync_at = now()`
+
+	sqlInsertWorkspaceAuditLog = `
+INSERT INTO audit_logs (project_id, actor_id, action_type, payload_canonical)
+VALUES ($1, $2, $3, $4)`
+
+	sqlInsertProjectEvent = `
+INSERT INTO project_events (id, project_id, delivery_id, event_type, payload_meta, observed_at)
+VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+ON CONFLICT (delivery_id) DO NOTHING`
+
+	sqlListProjectEvents = `
+SELECT id, project_id, delivery_id, event_type, payload_meta::text, observed_at
+  FROM project_events
+ WHERE project_id = $1
+ ORDER BY observed_at DESC
+ LIMIT 50`
 
 	sqlSelectGitHubIntegration = `
 SELECT project_id, repo_owner, repo_name, access_token_enc, webhook_secret_enc, sync_status
@@ -214,6 +240,36 @@ func (r *PostgresRepository) GetGitHubIntegration(ctx context.Context, projectID
 		&rec.ProjectID, &rec.RepoOwner, &rec.RepoName, &rec.AccessTokenEnc, &rec.WebhookSecretEnc, &rec.SyncStatus,
 	)
 	return rec, err
+}
+
+// InsertAuditLog inserts an immutable audit row; PostgreSQL 16 BEFORE INSERT trigger chains prev_hash and SHA-256 hash.
+func (r *PostgresRepository) InsertAuditLog(ctx context.Context, projectID, actorID, actionType, payloadCanonical string) error {
+	_, err := r.db.ExecContext(ctx, sqlInsertWorkspaceAuditLog, projectID, actorID, actionType, payloadCanonical)
+	return err
+}
+
+// InsertProjectEvent persists a sanitized idempotent event in project_events.
+func (r *PostgresRepository) InsertProjectEvent(ctx context.Context, ev ProjectEventRecord) error {
+	_, err := r.db.ExecContext(ctx, sqlInsertProjectEvent, ev.ID, ev.ProjectID, ev.DeliveryID, ev.EventType, ev.PayloadMeta, ev.ObservedAt)
+	return err
+}
+
+// ListProjectEvents returns recent sanitized GitHub/CI events for a project.
+func (r *PostgresRepository) ListProjectEvents(ctx context.Context, projectID string) ([]ProjectEventRecord, error) {
+	rows, err := r.db.QueryContext(ctx, sqlListProjectEvents, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ProjectEventRecord, 0)
+	for rows.Next() {
+		var ev ProjectEventRecord
+		if err := rows.Scan(&ev.ID, &ev.ProjectID, &ev.DeliveryID, &ev.EventType, &ev.PayloadMeta, &ev.ObservedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, ignoreNoRows(rows.Err())
 }
 
 func ignoreNoRows(err error) error {

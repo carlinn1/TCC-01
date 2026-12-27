@@ -112,6 +112,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("GET /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleListDependencies)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleAddDependency)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/simulations", anyRole(http.HandlerFunc(s.handleRunSimulation)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/events", anyRole(http.HandlerFunc(s.handleListProjectEvents)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/audit-logs", anyRole(http.HandlerFunc(s.handleListAuditLogs)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/audit-anchors", anyRole(http.HandlerFunc(s.handleListAuditAnchors)))
 	return s

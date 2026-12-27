@@ -22,6 +22,9 @@ type WorkspacePersister interface {
 	GetGitHubIntegration(ctx context.Context, projectID string) (storage.GitHubIntegrationRecord, error)
 	ListAuditLogs(ctx context.Context, projectID string, limit, offset int) ([]audit.LogEntry, error)
 	ListAuditAnchors(ctx context.Context, projectID string) ([]storage.AnchorRecord, error)
+	InsertAuditLog(ctx context.Context, projectID, actorID, actionType, payloadCanonical string) error
+	InsertProjectEvent(ctx context.Context, ev storage.ProjectEventRecord) error
+	ListProjectEvents(ctx context.Context, projectID string) ([]storage.ProjectEventRecord, error)
 }
 
 // newUUIDv4 generates an RFC-4122 UUID v4 compatible with PostgreSQL 16 UUID columns (GF-02).

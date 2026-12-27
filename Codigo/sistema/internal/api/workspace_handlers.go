@@ -90,6 +90,21 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, logs)
 }
 
+func (s *Server) handleListProjectEvents(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	if !s.isProjectMember(r, projectID) {
+		writeErr(w, http.StatusForbidden, "not a member of this project")
+		return
+	}
+	if s.pg != nil {
+		if events, err := s.pg.ListProjectEvents(r.Context(), projectID); err == nil {
+			writeJSON(w, http.StatusOK, events)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, []storage.ProjectEventRecord{})
+}
+
 func (s *Server) handleListAuditAnchors(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	if !s.isProjectMember(r, projectID) {
