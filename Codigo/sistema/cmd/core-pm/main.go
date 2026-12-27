@@ -121,7 +121,7 @@ func initUserStore(dbURL string) (api.UserStore, func()) {
 		pool.Close()
 		log.Fatalf("[core-pm] postgres repository failed: %v", err)
 	}
-	log.Println("[core-pm] connected to PostgreSQL 16 via pgxpool")
+	log.Println("[core-pm] connected to PostgreSQL 16 via pgxpool (full workspace persistence enabled)")
 	return repo, pool.Close
 }
 

@@ -46,6 +46,7 @@ func NewStore() *Store {
 type Server struct {
 	store       *Store
 	users       UserStore
+	pg          WorkspacePersister
 	verifier    *auth.Verifier
 	sealer      *crypto.Sealer
 	ghSyncer    *githubsync.Client
@@ -70,6 +71,9 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 		ghSyncer: ghCli, llmClient: resolveLLMClient(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
 		oauth: OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
 		mux: http.NewServeMux(),
+	}
+	if wp, ok := users.(WorkspacePersister); ok {
+		s.pg = wp
 	}
 	anyRole := verifier.RequireRoles(auth.RoleManager, auth.RoleDeveloper, auth.RoleAuditor)
 
@@ -141,6 +145,9 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.Lock()
 	s.store.projects[p.ID] = p
 	s.store.mu.Unlock()
+	if s.pg != nil {
+		_ = s.pg.UpsertProject(r.Context(), p)
+	}
 	// GF-01: auto-register creator as MANAGER in project_members
 	if claims, ok := auth.ClaimsFromContext(r.Context()); ok && s.users != nil {
 		_ = s.users.UpsertProjectMember(r.Context(), storage.ProjectMember{
@@ -172,6 +179,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.Lock()
 	s.store.tasks[projectID] = append(s.store.tasks[projectID], t)
 	s.store.mu.Unlock()
+	if s.pg != nil {
+		_ = s.pg.UpsertTask(r.Context(), t)
+	}
 	writeJSON(w, http.StatusCreated, t)
 }
 
@@ -207,6 +217,9 @@ func (s *Server) handleAddDependency(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.deps[projectID] = candidate
+	if s.pg != nil {
+		_ = s.pg.AddDependency(r.Context(), dep)
+	}
 	writeJSON(w, http.StatusCreated, dep)
 }
 
@@ -217,9 +230,17 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid pagination parameters", http.StatusBadRequest)
 		return
 	}
-	s.store.mu.RLock()
-	all := s.store.tasks[projectID]
-	s.store.mu.RUnlock()
+	var all []domain.Task
+	if s.pg != nil {
+		if rows, err := s.pg.ListTasks(r.Context(), projectID); err == nil {
+			all = rows
+		}
+	}
+	if all == nil {
+		s.store.mu.RLock()
+		all = s.store.tasks[projectID]
+		s.store.mu.RUnlock()
+	}
 
 	if offset >= len(all) {
 		writeJSON(w, http.StatusOK, []domain.Task{})

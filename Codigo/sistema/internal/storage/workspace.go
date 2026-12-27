@@ -22,7 +22,48 @@ type AnchorRecord struct {
 	ExternalURI string    `json:"external_uri"`
 }
 
+// GitHubIntegrationRecord represents a persisted encrypted GitHub repo link.
+type GitHubIntegrationRecord struct {
+	ProjectID        string
+	RepoOwner        string
+	RepoName         string
+	AccessTokenEnc   string
+	WebhookSecretEnc string
+	SyncStatus       string
+}
+
 const (
+	sqlUpsertProject = `
+INSERT INTO projects (id, name, target_days, state_version, baseline_version, c_rev, lambda)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, target_days = EXCLUDED.target_days, state_version = EXCLUDED.state_version`
+
+	sqlUpsertTask = `
+INSERT INTO tasks (id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (id) DO UPDATE SET title_sanitized = EXCLUDED.title_sanitized, t_o = EXCLUDED.t_o, t_m = EXCLUDED.t_m, t_p = EXCLUDED.t_p, progress_c = EXCLUDED.progress_c, status = EXCLUDED.status`
+
+	sqlListTasksByProject = `
+SELECT id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status
+  FROM tasks
+ WHERE project_id = $1
+ ORDER BY external_key ASC`
+
+	sqlInsertDependency = `
+INSERT INTO dependencies (project_id, pred_id, succ_id)
+VALUES ($1, $2, $3)
+ON CONFLICT (pred_id, succ_id) DO NOTHING`
+
+	sqlUpsertGitHubIntegration = `
+INSERT INTO project_github_integrations (project_id, repo_owner, repo_name, access_token_enc, webhook_secret_enc, sync_status, last_sync_at)
+VALUES ($1, $2, $3, $4, $5, 'SYNCED', now())
+ON CONFLICT (project_id) DO UPDATE SET repo_owner = EXCLUDED.repo_owner, repo_name = EXCLUDED.repo_name, access_token_enc = EXCLUDED.access_token_enc, webhook_secret_enc = EXCLUDED.webhook_secret_enc, sync_status = 'SYNCED', last_sync_at = now()`
+
+	sqlSelectGitHubIntegration = `
+SELECT project_id, repo_owner, repo_name, access_token_enc, webhook_secret_enc, sync_status
+  FROM project_github_integrations
+ WHERE project_id = $1`
+
 	sqlListProjectsByUser = `
 SELECT p.id, p.name, p.target_days, p.state_version, p.baseline_version, p.c_rev, p.lambda
   FROM projects p
@@ -120,6 +161,59 @@ func (r *PostgresRepository) ListAuditAnchors(ctx context.Context, projectID str
 		out = append(out, a)
 	}
 	return out, ignoreNoRows(rows.Err())
+}
+
+// UpsertProject persists a project row in PostgreSQL 16.
+func (r *PostgresRepository) UpsertProject(ctx context.Context, p domain.Project) error {
+	_, err := r.db.ExecContext(ctx, sqlUpsertProject, p.ID, p.Name, p.TargetDays, p.StateVersion, p.BaselineVersion, p.CRev, p.Lambda)
+	return err
+}
+
+// UpsertTask persists a task row in PostgreSQL 16.
+func (r *PostgresRepository) UpsertTask(ctx context.Context, t domain.Task) error {
+	_, err := r.db.ExecContext(ctx, sqlUpsertTask, t.ID, t.ProjectID, t.ExternalKey, t.TitleSanitized, t.TO, t.TM, t.TP, t.ProgressC, string(t.Status))
+	return err
+}
+
+// ListTasks returns all tasks for a project from PostgreSQL 16.
+func (r *PostgresRepository) ListTasks(ctx context.Context, projectID string) ([]domain.Task, error) {
+	rows, err := r.db.QueryContext(ctx, sqlListTasksByProject, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Task, 0)
+	for rows.Next() {
+		var t domain.Task
+		var statusStr string
+		if err := rows.Scan(&t.ID, &t.ProjectID, &t.ExternalKey, &t.TitleSanitized, &t.TO, &t.TM, &t.TP, &t.ProgressC, &statusStr); err != nil {
+			return nil, err
+		}
+		t.Status = domain.TaskStatus(statusStr)
+		out = append(out, t)
+	}
+	return out, ignoreNoRows(rows.Err())
+}
+
+// AddDependency persists an FS dependency edge in PostgreSQL 16.
+func (r *PostgresRepository) AddDependency(ctx context.Context, d domain.Dependency) error {
+	_, err := r.db.ExecContext(ctx, sqlInsertDependency, d.ProjectID, d.PredID, d.SuccID)
+	return err
+}
+
+// UpsertGitHubIntegration persists an encrypted GitHub repository link in PostgreSQL 16.
+func (r *PostgresRepository) UpsertGitHubIntegration(ctx context.Context, rec GitHubIntegrationRecord) error {
+	_, err := r.db.ExecContext(ctx, sqlUpsertGitHubIntegration, rec.ProjectID, rec.RepoOwner, rec.RepoName, rec.AccessTokenEnc, rec.WebhookSecretEnc)
+	return err
+}
+
+// GetGitHubIntegration loads the encrypted GitHub repository link for a project.
+func (r *PostgresRepository) GetGitHubIntegration(ctx context.Context, projectID string) (GitHubIntegrationRecord, error) {
+	var rec GitHubIntegrationRecord
+	err := r.db.QueryRowContext(ctx, sqlSelectGitHubIntegration, projectID).Scan(
+		&rec.ProjectID, &rec.RepoOwner, &rec.RepoName, &rec.AccessTokenEnc, &rec.WebhookSecretEnc, &rec.SyncStatus,
+	)
+	return rec, err
 }
 
 func ignoreNoRows(err error) error {

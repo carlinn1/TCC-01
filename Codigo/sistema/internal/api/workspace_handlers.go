@@ -17,6 +17,22 @@ type projectListItem struct {
 
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.ClaimsFromContext(r.Context())
+	if s.pg != nil {
+		projects, err := s.pg.ListProjectsByUser(r.Context(), claims.Sub)
+		if err == nil {
+			out := make([]projectListItem, 0, len(projects))
+			for _, p := range projects {
+				role, _ := s.users.GetMemberRole(r.Context(), p.ID, claims.Sub)
+				repoName := ""
+				if gh, err := s.pg.GetGitHubIntegration(r.Context(), p.ID); err == nil && gh.RepoOwner != "" && gh.RepoName != "" {
+					repoName = gh.RepoOwner + "/" + gh.RepoName
+				}
+				out = append(out, projectListItem{Project: p, Role: role, Repository: repoName})
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+	}
 	s.store.mu.RLock()
 	out := make([]projectListItem, 0)
 	for _, p := range s.store.projects {
@@ -38,6 +54,12 @@ func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
+	if s.pg != nil {
+		if deps, err := s.pg.ListDependencies(r.Context(), projectID); err == nil {
+			writeJSON(w, http.StatusOK, deps)
+			return
+		}
+	}
 	s.store.mu.RLock()
 	deps := append([]domain.Dependency(nil), s.store.deps[projectID]...)
 	s.store.mu.RUnlock()
@@ -53,6 +75,12 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
+	if s.pg != nil {
+		if logs, err := s.pg.ListAuditLogs(r.Context(), projectID, 50, 0); err == nil {
+			writeJSON(w, http.StatusOK, logs)
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, []audit.LogEntry{})
 }
 
@@ -61,6 +89,12 @@ func (s *Server) handleListAuditAnchors(w http.ResponseWriter, r *http.Request) 
 	if !s.isProjectMember(r, projectID) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
+	}
+	if s.pg != nil {
+		if anchors, err := s.pg.ListAuditAnchors(r.Context(), projectID); err == nil {
+			writeJSON(w, http.StatusOK, anchors)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, []storage.AnchorRecord{})
 }

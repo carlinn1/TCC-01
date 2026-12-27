@@ -168,7 +168,7 @@ func (s *Server) handleImportGitHubRepo(w http.ResponseWriter, r *http.Request) 
 	// GF-01: derive project role strictly from GitHub server-side permissions
 	derivedRole := deriveGitHubRole(repo.Permissions.Admin, repo.Permissions.Maintain, repo.Permissions.Push)
 
-	projectID := newRandomID()
+	projectID := newUUIDv4()
 	project := domain.Project{
 		ID:              projectID,
 		Name:            repo.FullName,
@@ -187,6 +187,15 @@ func (s *Server) handleImportGitHubRepo(w http.ResponseWriter, r *http.Request) 
 		SyncStatus:     "SYNCED",
 	}
 	s.store.mu.Unlock()
+	if s.pg != nil {
+		_ = s.pg.UpsertProject(r.Context(), project)
+		_ = s.pg.UpsertGitHubIntegration(r.Context(), storage.GitHubIntegrationRecord{
+			ProjectID:      projectID,
+			RepoOwner:      req.RepoOwner,
+			RepoName:       req.RepoName,
+			AccessTokenEnc: user.GitHubTokenEnc,
+		})
+	}
 
 	_ = s.users.UpsertProjectMember(r.Context(), storage.ProjectMember{
 		ProjectID:      projectID,
@@ -237,8 +246,8 @@ func (s *Server) importInitialGitHubIssues(ctx context.Context, tok, projectID, 
 		if len([]rune(title)) > 120 {
 			title = string([]rune(title)[:120])
 		}
-		s.store.tasks[projectID] = append(s.store.tasks[projectID], domain.Task{
-			ID:             fmt.Sprintf("%s-gh-%d", projectID, iss.Number),
+		task := domain.Task{
+			ID:             newUUIDv4(),
 			ProjectID:      projectID,
 			ExternalKey:    fmt.Sprintf("#%d", iss.Number),
 			TitleSanitized: title,
@@ -247,7 +256,11 @@ func (s *Server) importInitialGitHubIssues(ctx context.Context, tok, projectID, 
 			TP:             4,
 			ProgressC:      progress,
 			Status:         status,
-		})
+		}
+		s.store.tasks[projectID] = append(s.store.tasks[projectID], task)
+		if s.pg != nil {
+			_ = s.pg.UpsertTask(ctx, task)
+		}
 		count++
 	}
 	return count
