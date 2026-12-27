@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/carlinn1/tcc-sistema/internal/audit"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/crypto"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
@@ -25,20 +26,26 @@ const (
 
 // Store is an in-memory/repository contract for Core PM Service CRUD (RF01, RF02).
 type Store struct {
-	mu       sync.RWMutex
-	projects map[string]domain.Project
-	tasks    map[string][]domain.Task
-	deps     map[string][]domain.Dependency
-	github   map[string]storedGitHubIntegration
+	mu         sync.RWMutex
+	projects   map[string]domain.Project
+	tasks      map[string][]domain.Task
+	deps       map[string][]domain.Dependency
+	github     map[string]storedGitHubIntegration
+	proposals  map[string][]AIProposalRecord
+	draftRisks map[string][]DraftRiskRecord
+	auditLogs  map[string][]audit.LogEntry
 }
 
 // NewStore initializes a thread-safe store.
 func NewStore() *Store {
 	return &Store{
-		projects: make(map[string]domain.Project),
-		tasks:    make(map[string][]domain.Task),
-		deps:     make(map[string][]domain.Dependency),
-		github:   make(map[string]storedGitHubIntegration),
+		projects:   make(map[string]domain.Project),
+		tasks:      make(map[string][]domain.Task),
+		deps:       make(map[string][]domain.Dependency),
+		github:     make(map[string]storedGitHubIntegration),
+		proposals:  make(map[string][]AIProposalRecord),
+		draftRisks: make(map[string][]DraftRiskRecord),
+		auditLogs:  make(map[string][]audit.LogEntry),
 	}
 }
 
@@ -96,6 +103,10 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("POST /api/v1/projects/{projectID}/github/sync", anyRole(http.HandlerFunc(s.handleSyncGitHub)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/github/collaborators", anyRole(http.HandlerFunc(s.handleListGitHubCollaborators)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/ai/analyze", anyRole(http.HandlerFunc(s.handleAIAnalyze)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/proposals", anyRole(http.HandlerFunc(s.handleListProposals)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/proposals/{proposalID}/decide", anyRole(http.HandlerFunc(s.handleDecideProposal)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/draft-risks", anyRole(http.HandlerFunc(s.handleListDraftRisks)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/draft-risks/{draftID}/decide", anyRole(http.HandlerFunc(s.handleDecideDraftRisk)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleListTasks)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/tasks", anyRole(http.HandlerFunc(s.handleCreateTask)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleListDependencies)))

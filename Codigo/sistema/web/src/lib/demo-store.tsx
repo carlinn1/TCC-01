@@ -43,6 +43,44 @@ interface ApiDependency {
   succ_id: string;
 }
 
+interface ApiProposal {
+  id: string;
+  project_id: string;
+  action_type: "UPDATE_TASK_ESTIMATES" | "MODIFY_DEPENDENCY_GRAPH" | "ACTIVATE_OR_MITIGATE_RISK" | "UPDATE_PROJECT_BASELINE";
+  category: number;
+  base_state_version: number;
+  summary: string;
+  raw_rationale_unverified: string;
+  delta_p50: number;
+  delta_p85: number;
+  delta_p95: number;
+  status: "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "STALE" | "EXPIRED";
+  created_at: string;
+}
+
+interface ApiDraftRisk {
+  id: string;
+  project_id: string;
+  title: string;
+  probability: number;
+  impact_days: number;
+  base_state_version: number;
+  status: "ACTIVE" | "PROMOTED" | "REJECTED" | "EXPIRED";
+  created_at: string;
+  expires_at: string;
+}
+
+interface ApiAuditLog {
+  project_id: string;
+  seq: number;
+  timestamp: string;
+  actor_id: string;
+  action_type: string;
+  payload_canonical: string;
+  prev_hash: string;
+  hash: string;
+}
+
 interface ApiSimulationResp {
   t_cpm: number;
   mean_f: number;
@@ -322,9 +360,12 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     },
     loadProjectDetails: async (projectId) => {
       if (isMockMode || !session?.token || !projectId) return;
-      const [tasksRes, depsRes] = await Promise.all([
+      const [tasksRes, depsRes, propsRes, draftsRes, logsRes] = await Promise.all([
         apiRequest<{ items?: ApiTask[] } | ApiTask[]>(`/api/v1/projects/${projectId}/tasks?limit=100&offset=0`).catch(() => []),
         apiRequest<ApiDependency[]>(`/api/v1/projects/${projectId}/dependencies`).catch(() => []),
+        apiRequest<ApiProposal[]>(`/api/v1/projects/${projectId}/proposals`).catch(() => []),
+        apiRequest<ApiDraftRisk[]>(`/api/v1/projects/${projectId}/draft-risks`).catch(() => []),
+        apiRequest<ApiAuditLog[]>(`/api/v1/projects/${projectId}/audit-logs`).catch(() => []),
       ]);
       const rawTasks = Array.isArray(tasksRes) ? tasksRes : (tasksRes.items ?? []);
       const mappedTasks = rawTasks.map((t) => ({
@@ -348,10 +389,58 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         successorId: d.succ_id,
         type: "FS" as const,
       }));
+      const mappedProposals = (Array.isArray(propsRes) ? propsRes : []).map((p) => ({
+        id: p.id,
+        projectId: p.project_id || projectId,
+        actionType: p.action_type,
+        trigger: "Assistente IA (Gemini 2.5 Flash)",
+        status: p.status,
+        baseStateVersion: p.base_state_version,
+        createdAt: p.created_at,
+        summary: p.summary,
+        warning: null,
+        empiricalEvent: false,
+        diff: [{ target: "Baseline", parameter: "Resumo IA", before: "Atual", after: p.summary }],
+        impact: {
+          p50: p.delta_p50,
+          p85: p.delta_p85,
+          p95: p.delta_p95,
+          mean: p.delta_p50,
+          criticality: [],
+        },
+        rationale: p.raw_rationale_unverified,
+      }));
+      const mappedDrafts = (Array.isArray(draftsRes) ? draftsRes : []).map((d) => ({
+        id: d.id,
+        projectId: d.project_id || projectId,
+        title: d.title,
+        descriptionPlain: d.title,
+        suggestedProbability: d.probability,
+        suggestedImpact: d.impact_days,
+        status: d.status === "REJECTED" || d.status === "EXPIRED" ? ("DISCARDED" as const) : d.status,
+        createdStateVersion: d.base_state_version,
+        createdAt: d.created_at,
+        expiresAt: d.expires_at,
+        source: "Assistente IA (Gemini 2.5 Flash)",
+      }));
+      const mappedLogs = (Array.isArray(logsRes) ? logsRes : []).map((l) => ({
+        id: `${projectId}-log-${l.seq}`,
+        projectId: l.project_id || projectId,
+        seq: l.seq,
+        createdAt: l.timestamp,
+        actorId: l.actor_id,
+        actionType: l.action_type,
+        payloadCanonical: l.payload_canonical,
+        prevHash: l.prev_hash,
+        hash: l.hash,
+      }));
       setState((current) => ({
         ...current,
         tasks: [...current.tasks.filter((t) => t.projectId !== projectId), ...mappedTasks],
         dependencies: [...current.dependencies.filter((d) => d.projectId !== projectId), ...mappedDeps],
+        proposals: [...current.proposals.filter((p) => p.projectId !== projectId), ...mappedProposals],
+        draftRisks: [...current.draftRisks.filter((d) => d.projectId !== projectId), ...mappedDrafts],
+        auditLogs: [...current.auditLogs.filter((l) => l.projectId !== projectId), ...mappedLogs],
       }));
     },
     updateProfile: async (input) => {

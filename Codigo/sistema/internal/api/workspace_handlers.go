@@ -76,12 +76,18 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pg != nil {
-		if logs, err := s.pg.ListAuditLogs(r.Context(), projectID, 50, 0); err == nil {
+		if logs, err := s.pg.ListAuditLogs(r.Context(), projectID, 50, 0); err == nil && len(logs) > 0 {
 			writeJSON(w, http.StatusOK, logs)
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, []audit.LogEntry{})
+	s.store.mu.RLock()
+	logs := append([]audit.LogEntry(nil), s.store.auditLogs[projectID]...)
+	s.store.mu.RUnlock()
+	if logs == nil {
+		logs = []audit.LogEntry{}
+	}
+	writeJSON(w, http.StatusOK, logs)
 }
 
 func (s *Server) handleListAuditAnchors(w http.ResponseWriter, r *http.Request) {
