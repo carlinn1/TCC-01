@@ -334,8 +334,47 @@ func (s *Server) handleRunSimulation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"t_cpm": res.TCPM, "mean_f": res.MeanF, "mcse_mean": res.MCSEMean,
 		"p50": res.P50, "p85": res.P85, "p95": res.P95,
-		"crit_indices": res.CritIndices, "is_stale": false, "alerts": alerts,
+		"crit_indices": res.CritIndices, "distribution": computeHistogramBins(res.Samples, 12),
+		"is_stale": false, "alerts": alerts,
 	})
+}
+
+func computeHistogramBins(samples []float64, bins int) []int {
+	out := make([]int, bins)
+	if len(samples) == 0 || bins <= 0 {
+		return out
+	}
+	minV, maxV := samples[0], samples[0]
+	for _, v := range samples[1:] {
+		if v < minV {
+			minV = v
+		}
+		if v > maxV {
+			maxV = v
+		}
+	}
+	span := maxV - minV
+	if span <= 0 {
+		out[bins/2] = 100
+		return out
+	}
+	maxCount := 0
+	for _, v := range samples {
+		idx := int(((v - minV) / span) * float64(bins))
+		if idx >= bins {
+			idx = bins - 1
+		}
+		out[idx]++
+		if out[idx] > maxCount {
+			maxCount = out[idx]
+		}
+	}
+	if maxCount > 0 {
+		for i := range out {
+			out[i] = (out[i] * 100) / maxCount
+		}
+	}
+	return out
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

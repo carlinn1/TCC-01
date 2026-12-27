@@ -67,4 +67,10 @@ func TestProfileUpdateMassAssignmentAvatarAndIDOR(t *testing.T) {
 	if idor.Code != http.StatusForbidden {
 		t.Fatalf("GF-01 IDOR violation: MgrB should get 403 on Proj A members, got %d", idor.Code)
 	}
+
+	// MgrA cannot demote themselves as the last MANAGER of p1 -> 400
+	demoteSelf := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/members", sessA.Token, `{"email":"mgra@unb.br","role":"DEVELOPER"}`})
+	if demoteSelf.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when demoting last project MANAGER, got %d", demoteSelf.Code)
+	}
 }

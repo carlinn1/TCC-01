@@ -244,6 +244,24 @@ func (s *Server) handleInviteMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "user not found")
 		return
 	}
+	if req.Role != auth.RoleManager {
+		if members, err := s.users.ListProjectMembers(r.Context(), projectID); err == nil {
+			mgrCount := 0
+			targetIsMgr := false
+			for _, m := range members {
+				if m.Role == auth.RoleManager {
+					mgrCount++
+					if m.UserID == target.ID {
+						targetIsMgr = true
+					}
+				}
+			}
+			if targetIsMgr && mgrCount <= 1 {
+				writeErr(w, http.StatusBadRequest, "cannot demote the last project MANAGER")
+				return
+			}
+		}
+	}
 	member := storage.ProjectMember{
 		ProjectID: projectID, UserID: target.ID, Name: target.Name, Email: target.Email, Role: req.Role,
 	}

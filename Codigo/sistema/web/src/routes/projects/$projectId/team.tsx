@@ -90,6 +90,11 @@ function TeamPage() {
   };
 
   const handleChangeMemberRole = async (email: string, nextRole: Role) => {
+    const isSelf = session?.email.toLowerCase() === email.toLowerCase();
+    const msg = isSelf
+      ? `Atenção: você está alterando seu PRÓPRIO cargo para ${nextRole}. Se houver outro Gestor, você perderá permissões administrativas neste projeto. Confirmar?`
+      : `Confirmar alteração do cargo de ${email} para ${nextRole}?`;
+    if (!window.confirm(msg)) return;
     setSubmitting(true);
     try {
       await apiRequest(`/api/v1/projects/${projectId}/members`, {

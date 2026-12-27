@@ -98,6 +98,7 @@ interface ApiSimulationResp {
   p85: number;
   p95: number;
   crit_indices?: Record<string, number>;
+  distribution?: number[];
   alerts?: Array<{ type: "P85_EXCEEDS_TARGET" | "HIGH_CRITICALITY_INDEX"; severity: "critical" | "warning"; message: string; task_id?: string }>;
 }
 
@@ -644,7 +645,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
                 isStale: false,
                 simulatedStateVersion: item.stateVersion,
                 simulatedAt: new Date().toISOString(),
-                distribution: [3, 8, 16, 29, 48, 73, 100, 88, 64, 39, 20, 8],
+                distribution: sim.distribution && sim.distribution.length > 0 ? sim.distribution : [3, 8, 16, 29, 48, 73, 100, 88, 64, 39, 20, 8],
                 alerts: (sim.alerts ?? []).map((a, idx) => ({
                   id: `al-real-${idx}`,
                   type: a.type,
