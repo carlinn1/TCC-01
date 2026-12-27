@@ -220,6 +220,18 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     }
     const controller = new AbortController();
     let cancelled = false;
+    void apiRequest<{ id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string; github_connected?: boolean }>("/api/v1/auth/me", { signal: controller.signal })
+      .then((me) => {
+        if (cancelled) return;
+        setSession((current) => current ? {
+          ...current,
+          name: me.name || current.name,
+          avatarDataUrl: me.avatar_data_url,
+          githubUsername: me.github_username,
+          githubConnected: me.github_connected,
+        } : current);
+      })
+      .catch(() => {});
     void apiRequest<ApiProject[]>("/api/v1/projects", { signal: controller.signal })
       .then((apiProjects) => {
         if (cancelled) return;

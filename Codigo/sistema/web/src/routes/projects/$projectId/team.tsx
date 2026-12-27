@@ -89,6 +89,22 @@ function TeamPage() {
     }
   };
 
+  const handleChangeMemberRole = async (email: string, nextRole: Role) => {
+    setSubmitting(true);
+    try {
+      await apiRequest(`/api/v1/projects/${projectId}/members`, {
+        method: "POST",
+        body: JSON.stringify({ email, role: nextRole }),
+      });
+      toast.success(`Papel de ${email} atualizado para ${nextRole}.`);
+      await loadData();
+    } catch (error) {
+      showError(error);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   if (!project) return null;
 
   return (
@@ -126,7 +142,18 @@ function TeamPage() {
                       {m.github_username ? ` · @${m.github_username}` : ""}
                     </div>
                   </div>
-                  <RoleBadge role={m.role} />
+                  {isManager && !isMockMode ? (
+                    <Select value={m.role} disabled={submitting} onValueChange={(v) => void handleChangeMemberRole(m.email, v as Role)}>
+                      <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="MANAGER">Gestor</SelectItem>
+                        <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
+                        <SelectItem value="AUDITOR">Auditor</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <RoleBadge role={m.role} />
+                  )}
                 </div>
               ))}
             </div>

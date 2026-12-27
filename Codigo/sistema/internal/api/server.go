@@ -51,17 +51,18 @@ func NewStore() *Store {
 
 // Server exposes Core PM Service HTTP routes with JWT/RBAC and pagination (RF01, RF02, RNF01).
 type Server struct {
-	store       *Store
-	users       UserStore
-	pg          WorkspacePersister
-	verifier    *auth.Verifier
-	sealer      *crypto.Sealer
-	ghSyncer    *githubsync.Client
-	llmClient   llm.Client
-	aiLimiter   *llm.RateLimiter
-	oauth       OAuthConfig
-	oauthNonces *oauthNonceTracker
-	mux         *http.ServeMux
+	store             *Store
+	users             UserStore
+	pg                WorkspacePersister
+	verifier          *auth.Verifier
+	sealer            *crypto.Sealer
+	ghSyncer          *githubsync.Client
+	llmClient         llm.Client
+	aiLimiter         *llm.RateLimiter
+	oauth             OAuthConfig
+	oauthNonces       *oauthNonceTracker
+	webhookDeliveries *webhookDeliveryTracker
+	mux               *http.ServeMux
 }
 
 // NewServer wires all REST routes and RBAC guards (uses in-memory UserStore by default).
@@ -77,7 +78,8 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 		store: store, users: users, verifier: verifier, sealer: sealer,
 		ghSyncer: ghCli, llmClient: resolveLLMClient(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
 		oauth: OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
-		mux: http.NewServeMux(),
+		webhookDeliveries: newWebhookDeliveryTracker(),
+		mux:               http.NewServeMux(),
 	}
 	if wp, ok := users.(WorkspacePersister); ok {
 		s.pg = wp
@@ -93,6 +95,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("GET /api/v1/auth/me", anyRole(http.HandlerFunc(s.handleGetMe)))
 	s.mux.Handle("PATCH /api/v1/users/me", anyRole(http.HandlerFunc(s.handleUpdateMe)))
 
+	s.mux.HandleFunc("POST /api/v1/webhooks/github/{projectID}", s.handleGitHubWebhook)
 	s.mux.Handle("GET /api/v1/github/repositories", anyRole(http.HandlerFunc(s.handleListUserGitHubRepos)))
 	s.mux.Handle("POST /api/v1/github/repositories/import", anyRole(http.HandlerFunc(s.handleImportGitHubRepo)))
 	s.mux.Handle("GET /api/v1/projects", anyRole(http.HandlerFunc(s.handleListProjects)))
@@ -287,11 +290,35 @@ func parsePagination(r *http.Request) (int, int, bool) {
 
 func (s *Server) handleRunSimulation(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
+	claims, _ := auth.ClaimsFromContext(r.Context())
 	s.store.mu.RLock()
 	proj, ok := s.store.projects[projectID]
 	tasks := append([]domain.Task(nil), s.store.tasks[projectID]...)
 	deps := append([]domain.Dependency(nil), s.store.deps[projectID]...)
 	s.store.mu.RUnlock()
+	if s.pg != nil {
+		if !ok {
+			if list, err := s.pg.ListProjectsByUser(r.Context(), claims.Sub); err == nil {
+				for _, p := range list {
+					if p.ID == projectID {
+						proj = p
+						ok = true
+						break
+					}
+				}
+			}
+		}
+		if len(tasks) == 0 {
+			if rows, err := s.pg.ListTasks(r.Context(), projectID); err == nil {
+				tasks = rows
+			}
+		}
+		if len(deps) == 0 {
+			if rows, err := s.pg.ListDependencies(r.Context(), projectID); err == nil {
+				deps = rows
+			}
+		}
+	}
 	if !ok {
 		http.Error(w, "project not found", http.StatusNotFound)
 		return

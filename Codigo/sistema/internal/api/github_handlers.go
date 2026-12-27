@@ -74,6 +74,15 @@ func (s *Server) handleSyncGitHub(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.RLock()
 	cfg, ok := s.store.github[projectID]
 	s.store.mu.RUnlock()
+	if !ok && s.pg != nil {
+		if pgCfg, err := s.pg.GetGitHubIntegration(r.Context(), projectID); err == nil && pgCfg.RepoOwner != "" && pgCfg.RepoName != "" {
+			cfg = storedGitHubIntegration{
+				RepoOwner: pgCfg.RepoOwner, RepoName: pgCfg.RepoName,
+				AccessTokenEnc: pgCfg.AccessTokenEnc, WebhookSecretEnc: pgCfg.WebhookSecretEnc, SyncStatus: pgCfg.SyncStatus,
+			}
+			ok = true
+		}
+	}
 	if !ok {
 		writeErr(w, http.StatusBadRequest, "github integration not configured for this project")
 		return
@@ -93,6 +102,11 @@ func (s *Server) handleSyncGitHub(w http.ResponseWriter, r *http.Request) {
 	cfg.SyncStatus = "SYNCED"
 	s.store.github[projectID] = cfg
 	s.store.mu.Unlock()
+	if s.pg != nil {
+		for _, t := range tasks {
+			_ = s.pg.UpsertTask(r.Context(), t)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"synced_tasks": len(tasks), "sync_status": "SYNCED"})
 }
 

@@ -64,6 +64,12 @@ function ProfilePage() {
   };
 
   useEffect(() => {
+    if (session?.avatarDataUrl !== undefined) {
+      setAvatarPreview(session.avatarDataUrl);
+    }
+  }, [session?.avatarDataUrl]);
+
+  useEffect(() => {
     if (!isMockMode && session?.githubConnected) {
       void loadGitHubRepos();
     }
@@ -218,6 +224,8 @@ function ProfilePage() {
                     <span className="text-xs font-medium">Seus repositórios no GitHub ({repos.length})</span>
                     <div className="flex items-center gap-2">
                       <Input
+                        name="github-repo-filter"
+                        autoComplete="off"
                         value={repoFilter}
                         onChange={(e) => setRepoFilter(e.target.value)}
                         placeholder="Filtrar repositório…"
