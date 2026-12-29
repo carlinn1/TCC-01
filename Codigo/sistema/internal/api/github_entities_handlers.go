@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -152,17 +155,48 @@ type linkUnlinkedReq struct {
 	TaskID string `json:"task_id"`
 }
 
-func (s *Server) applyUnlinkedLink(projectID string, req linkUnlinkedReq) (int, string) {
+type unlinkedLinkPersister interface {
+	LinkPRToTask(ctx context.Context, projectID string, prNumber int, taskID string) error
+	LinkCommitToTask(ctx context.Context, projectID, sha, taskID string) error
+}
+
+func (s *Server) applyUnlinkedLink(ctx context.Context, projectID string, req linkUnlinkedReq) (int, string) {
+	kind := strings.ToLower(req.Kind)
+	if kind != "pr" && kind != "commit" {
+		return http.StatusBadRequest, "kind must be pr or commit"
+	}
+	if lp, ok := s.pg.(unlinkedLinkPersister); ok {
+		var err error
+		if kind == "pr" {
+			prNum, pErr := strconv.Atoi(req.Ref)
+			if pErr != nil {
+				return http.StatusBadRequest, "invalid PR number"
+			}
+			err = lp.LinkPRToTask(ctx, projectID, prNum, req.TaskID)
+		} else {
+			err = lp.LinkCommitToTask(ctx, projectID, req.Ref, req.TaskID)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return http.StatusNotFound, "item or target task not found in this project"
+		}
+		if err != nil {
+			return http.StatusInternalServerError, "failed to persist link"
+		}
+	}
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	kind := strings.ToLower(req.Kind)
 	if kind == "pr" {
-		return s.linkPRToTask(projectID, req.Ref, req.TaskID)
+		code, msg := s.linkPRToTask(projectID, req.Ref, req.TaskID)
+		if code == http.StatusNotFound && s.pg != nil {
+			return 0, ""
+		}
+		return code, msg
 	}
-	if kind == "commit" {
-		return s.linkCommitToTask(projectID, req.Ref, req.TaskID)
+	code, msg := s.linkCommitToTask(projectID, req.Ref, req.TaskID)
+	if code == http.StatusNotFound && s.pg != nil {
+		return 0, ""
 	}
-	return http.StatusBadRequest, "kind must be pr or commit"
+	return code, msg
 }
 
 func (s *Server) linkPRToTask(projectID, ref, taskID string) (int, string) {
@@ -197,7 +231,7 @@ func (s *Server) handleLinkUnlinked(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid link payload")
 		return
 	}
-	if code, msg := s.applyUnlinkedLink(projectID, req); code != 0 {
+	if code, msg := s.applyUnlinkedLink(r.Context(), projectID, req); code != 0 {
 		writeErr(w, code, msg)
 		return
 	}

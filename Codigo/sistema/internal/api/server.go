@@ -346,10 +346,8 @@ func (s *Server) handleRunSimulation(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if len(tasks) == 0 {
-			if rows, err := s.pg.ListTasks(r.Context(), projectID); err == nil {
-				tasks = rows
-			}
+		if rows, err := s.pg.ListTasks(r.Context(), projectID); err == nil && len(rows) > 0 {
+			tasks = rows
 		}
 		if len(deps) == 0 {
 			if rows, err := s.pg.ListDependencies(r.Context(), projectID); err == nil {
@@ -374,6 +372,7 @@ func (s *Server) handleRunSimulation(w http.ResponseWriter, r *http.Request) {
 	if unestimated > 0 && !allowPartial {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":                  "existem tarefas ativas sem estimativa PERT",
+			"message":                "Existem tarefas importadas do GitHub sem estimativa PERT. Preencha-as em Fluxo GitHub → Estimativas para simular.",
 			"incomplete_forecast":    true,
 			"unestimated_task_count": unestimated,
 			"is_partial":             false,

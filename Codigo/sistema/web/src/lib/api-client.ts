@@ -43,8 +43,8 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     throw new ApiError(403, body?.message ?? "Esta ação exige o papel MANAGER.");
   }
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { message?: string } | null;
-    throw new ApiError(response.status, body?.message ?? "Não foi possível concluir a solicitação.");
+    const body = await response.json().catch(() => null) as { message?: string; error?: string } | null;
+    throw new ApiError(response.status, body?.message ?? body?.error ?? "Não foi possível concluir a solicitação.");
   }
   return await response.json() as T;
 }

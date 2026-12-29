@@ -49,12 +49,19 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, target_days = EXCLUDED.target_days, state_version = EXCLUDED.state_version`
 
 	sqlUpsertTask = `
-INSERT INTO tasks (id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-ON CONFLICT (id) DO UPDATE SET title_sanitized = EXCLUDED.title_sanitized, t_o = EXCLUDED.t_o, t_m = EXCLUDED.t_m, t_p = EXCLUDED.t_p, progress_c = EXCLUDED.progress_c, status = EXCLUDED.status`
+INSERT INTO tasks (id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status, needs_estimate)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (id) DO UPDATE SET
+  title_sanitized = EXCLUDED.title_sanitized,
+  t_o = EXCLUDED.t_o,
+  t_m = EXCLUDED.t_m,
+  t_p = EXCLUDED.t_p,
+  progress_c = EXCLUDED.progress_c,
+  status = EXCLUDED.status,
+  needs_estimate = EXCLUDED.needs_estimate`
 
 	sqlListTasksByProject = `
-SELECT id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status
+SELECT id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status, COALESCE(needs_estimate, FALSE)
   FROM tasks
  WHERE project_id = $1
  ORDER BY external_key ASC`
@@ -225,7 +232,7 @@ func (r *PostgresRepository) UpsertProject(ctx context.Context, p domain.Project
 
 // UpsertTask persists a task row in PostgreSQL 16.
 func (r *PostgresRepository) UpsertTask(ctx context.Context, t domain.Task) error {
-	_, err := r.db.ExecContext(ctx, sqlUpsertTask, t.ID, t.ProjectID, t.ExternalKey, t.TitleSanitized, t.TO, t.TM, t.TP, t.ProgressC, string(t.Status))
+	_, err := r.db.ExecContext(ctx, sqlUpsertTask, t.ID, t.ProjectID, t.ExternalKey, t.TitleSanitized, t.TO, t.TM, t.TP, t.ProgressC, string(t.Status), t.NeedsEstimate)
 	return err
 }
 
@@ -240,7 +247,7 @@ func (r *PostgresRepository) ListTasks(ctx context.Context, projectID string) ([
 	for rows.Next() {
 		var t domain.Task
 		var statusStr string
-		if err := rows.Scan(&t.ID, &t.ProjectID, &t.ExternalKey, &t.TitleSanitized, &t.TO, &t.TM, &t.TP, &t.ProgressC, &statusStr); err != nil {
+		if err := rows.Scan(&t.ID, &t.ProjectID, &t.ExternalKey, &t.TitleSanitized, &t.TO, &t.TM, &t.TP, &t.ProgressC, &statusStr, &t.NeedsEstimate); err != nil {
 			return nil, err
 		}
 		t.Status = domain.TaskStatus(statusStr)

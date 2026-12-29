@@ -216,6 +216,30 @@ func (r *PostgresRepository) UpsertCIRun(ctx context.Context, run CIRunStorageRe
 	return err
 }
 
+// LinkPRToTask updates task_id on a persisted GitHub pull request within the same project (anti-IDOR).
+func (r *PostgresRepository) LinkPRToTask(ctx context.Context, projectID string, prNumber int, taskID string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE github_pull_requests SET task_id = $3 WHERE project_id = $1 AND number = $2 AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = $3 AND t.project_id = $1))`, projectID, prNumber, nullIfEmpty(taskID))
+	if err != nil {
+		return err
+	}
+	if n, rErr := res.RowsAffected(); rErr == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// LinkCommitToTask updates task_id on a persisted GitHub commit within the same project (anti-IDOR).
+func (r *PostgresRepository) LinkCommitToTask(ctx context.Context, projectID, sha, taskID string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE github_commits SET task_id = $3 WHERE project_id = $1 AND sha = $2 AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = $3 AND t.project_id = $1))`, projectID, sha, nullIfEmpty(taskID))
+	if err != nil {
+		return err
+	}
+	if n, rErr := res.RowsAffected(); rErr == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (r *PostgresRepository) ListCIRuns(ctx context.Context, projectID string) ([]CIRunStorageRecord, error) {
 	rows, err := r.db.QueryContext(ctx, sqlListCIRuns, projectID)
 	if err != nil {

@@ -92,3 +92,20 @@ func TestDeleteNotificationAntiIDORAndActivityQuerySearch(t *testing.T) {
 		t.Fatalf("expected 1 commit matching q=fix, got %+v", items)
 	}
 }
+
+func TestLinkUnlinkedAndPreserveEstimates(t *testing.T) {
+	srv, projID, ownerTok, _, _ := seedOwnerScenario(t)
+	if r := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/" + projID + "/unlinked/link", ownerTok, `{"kind":"commit","ref":"missing-sha","task_id":"t1"}`}); r.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 linking nonexistent commit, got %d", r.Code)
+	}
+	if r := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/" + projID + "/unlinked/link", ownerTok, `{"kind":"commit","ref":"s1","task_id":"t1"}`}); r.Code != http.StatusOK {
+		t.Fatalf("expected 200 linking existing commit, got %d: %s", r.Code, r.Body.String())
+	}
+	srv.store.mu.Lock()
+	srv.store.tasks[projID] = []domain.Task{{ID: "t1", ProjectID: projID, ExternalKey: "#1", TO: 2, TM: 5, TP: 8, NeedsEstimate: false}}
+	srv.store.mu.Unlock()
+	preserved, err := srv.preserveCalibratedEstimates(context.Background(), projID, []domain.Task{{ID: "t1", ProjectID: projID, ExternalKey: "#1", TO: 1, TM: 2, TP: 4, NeedsEstimate: true}})
+	if err != nil || preserved[0].NeedsEstimate || preserved[0].TM != 5 {
+		t.Fatalf("expected calibrated estimate preserved, got err=%v task=%+v", err, preserved[0])
+	}
+}

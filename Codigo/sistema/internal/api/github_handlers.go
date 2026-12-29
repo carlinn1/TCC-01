@@ -85,7 +85,38 @@ type syncProjectCtx struct {
 	actorID   string
 }
 
+func (s *Server) preserveCalibratedEstimates(ctx context.Context, projectID string, tasks []domain.Task) ([]domain.Task, error) {
+	existing := make(map[string]domain.Task)
+	if s.pg != nil {
+		rows, err := s.pg.ListTasks(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range rows {
+			existing[t.ID] = t
+		}
+	}
+	s.store.mu.RLock()
+	for _, t := range s.store.tasks[projectID] {
+		if _, ok := existing[t.ID]; !ok {
+			existing[t.ID] = t
+		}
+	}
+	s.store.mu.RUnlock()
+	for i := range tasks {
+		if prev, ok := existing[tasks[i].ID]; ok && !prev.NeedsEstimate {
+			tasks[i].TO, tasks[i].TM, tasks[i].TP, tasks[i].NeedsEstimate = prev.TO, prev.TM, prev.TP, false
+		}
+	}
+	return tasks, nil
+}
+
 func (s *Server) persistSyncedTasks(ctx context.Context, sc syncProjectCtx, tasks []domain.Task) error {
+	var err error
+	tasks, err = s.preserveCalibratedEstimates(ctx, sc.projectID, tasks)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	s.store.mu.Lock()
 	s.store.tasks[sc.projectID] = tasks
