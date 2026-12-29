@@ -1,0 +1,9 @@
+:8080 {
+	@backend path /api/v1/* /healthz
+	handle @backend {
+		reverse_proxy core-pm:8080
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

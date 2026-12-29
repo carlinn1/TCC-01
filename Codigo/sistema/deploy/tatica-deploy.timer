@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a verified Tatica main revision
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=90s
+Unit=tatica-deploy.service
+
+[Install]
+WantedBy=timers.target

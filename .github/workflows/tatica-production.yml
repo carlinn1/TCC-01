@@ -1,0 +1,44 @@
+name: Tática Production
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tatica-production
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Codigo/sistema/go.mod
+          cache-dependency-path: Codigo/sistema/go.sum
+      - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Codigo/sistema/web/package-lock.json
+      - name: Testar backend
+        working-directory: Codigo/sistema
+        run: go test ./...
+      - name: Testar frontend
+        working-directory: Codigo/sistema/web
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Validar imagens de produção ARM64
+        working-directory: Codigo/sistema
+        run: |
+          docker build -f Dockerfile.core-pm -t tatica-ci-core .
+          docker build -f web/Dockerfile --build-arg VITE_API_BASE_URL=https://tatica.utileasy.com.br -t tatica-ci-web web

@@ -1,0 +1,57 @@
+services:
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+    restart: unless-stopped
+
+  core-pm:
+    container_name: !reset null
+    image: tatica-core:${TATICA_RELEASE:?set TATICA_RELEASE}
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      APP_BASE_URL: https://tatica.utileasy.com.br
+      CORS_ORIGIN: https://tatica.utileasy.com.br
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  web:
+    container_name: !reset null
+    image: tatica-web:${TATICA_RELEASE:?set TATICA_RELEASE}
+    ports: !reset []
+    restart: unless-stopped
+    build:
+      args:
+        VITE_API_BASE_URL: https://tatica.utileasy.com.br
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/login"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  proxy:
+    image: caddy:2.11.4-alpine
+    restart: unless-stopped
+    depends_on:
+      core-pm:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      egress-net:
+      tunnel:
+        aliases: [tatica-proxy]
+
+networks:
+  tunnel:
+    name: utilitydev_tunnel_edge
+    external: true
