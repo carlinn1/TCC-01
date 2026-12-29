@@ -64,6 +64,17 @@ def load_latex_macros(macros_path: str) -> dict[str, str]:
     return macros
 
 
+def check_dec2_model_policy(main_clean: str, errors: list[str]) -> None:
+    """DEC-2: Proibe modelo comercial externo (Gemini) no protocolo experimental (Metodologia / E10),
+    permitindo documentar o adaptador multi-provedor na engenharia do MVP (Cap. Implementacao / Apendice)."""
+    m_met = re.search(r"\\chapter\{Metodologia\}(.*?)(?=\\chapter\{|\\postextual|\\end\{document\})", main_clean, flags=re.DOTALL)
+    if m_met and re.search(r"\bgemini\b", m_met.group(1), flags=re.IGNORECASE):
+        errors.append("DEC-2: modelo comercial externo (Gemini) proibido no Capitulo Metodologia (protocolo H2a/H2b/Dim. 5)")
+    for lno, line in enumerate(main_clean.splitlines(), start=1):
+        if re.search(r"\bE10\b", line) and re.search(r"\bgemini\b", line, flags=re.IGNORECASE):
+            errors.append(f"Docs/monografia/Main.tex:{lno}: DEC-2 proibe modelo comercial externo (Gemini) no pacote experimental E10")
+
+
 def extract_resumo_word_count(main_clean: str, is_english: bool, macros: dict[str, str]) -> tuple[int | None, str]:
     if is_english:
         pattern = r"\\begin\{resumo\}\[Abstract\](.*?)\\end\{resumo\}"
@@ -233,7 +244,6 @@ def main() -> None:
         ("243.86 ms", "PK-05 proibe benchmark hardcoded antigo no Abstract EN"),
         ("em sete etapas", "PK-05 exige 'oito etapas' na descricao da Figura 6"),
         ("TF(\\text{E01})=TF(\\text{E04})=0{,}42", "PK-03: TF(E01)=TF(E04) legado proibido"),
-        ("Gemini-2.5-Flash", "DEC-2: modelo comercial externo excluido"),
         ("86,2%", "H1b legado proibido (correto: 83,9% / 83,93%)"),
         ("86{,}2", "H1b legado proibido (correto: 83,9% / 83,93%)"),
         ("Q10/Q90", "DEC-3: regra em 2 niveis exclui casamento Q10/Q90"),
@@ -241,6 +251,8 @@ def main() -> None:
     for phrase, reason in forbidden_phrases:
         if phrase in main_clean:
             errors.append(f"Frase proibida encontrada em Docs/monografia/Main.tex ('{phrase}'): {reason}")
+
+    check_dec2_model_policy(main_clean, errors)
 
     forbidden_regexes = [
         (r"pr[eé]-registrad", "DEC-6 exige substituir por 'especificado(s) previamente'"),

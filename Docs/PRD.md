@@ -55,16 +55,19 @@ O **Gêmeo Digital Governado** apoia gestores de software no acompanhamento tát
 
 ---
 
-## 5. Rotas e Fluxos Reais do MVP (`Codigo/sistema/`)
-- **Autenticação & Perfil (PostgreSQL 16):**
-  - `POST /api/v1/auth/register` — Cadastro com escolha de papel (`MANAGER`, `DEVELOPER`, `AUDITOR`) e senha `bcrypt` (8–72 bytes).
-  - `POST /api/v1/auth/login` & `GET /api/v1/auth/me` — Autenticação JWT HS256 com verificação anti-timing.
-  - `PATCH /api/v1/users/me` — Atualização de nome, cargo e avatar validado por *magic bytes* (PNG/JPEG/WebP ≤ 1 MB) armazenado em `users.avatar_data_url` (tela `/profile`).
-- **Projetos, Membros & Workspace Anti-IDOR:**
-  - `GET/POST /api/v1/projects`, `GET/POST /api/v1/projects/{id}/members` (convites por projeto em `project_members`).
-  - `GET /api/v1/projects/{id}/tasks`, `/dependencies`, `/simulations`, `/audit-logs`, `/audit-anchors` — Todos verificam associação de membro ao projeto (`403` fora do escopo).
-- **Integração GitHub Real (Criptografada):**
-  - `PUT /api/v1/projects/{id}/github` — Salva repositório e PAT/secret criptografados com AES-256-GCM em `project_github_integrations`.
-  - `POST /api/v1/projects/{id}/github/sync` — Sincroniza *issues* reais do GitHub com proteção anti-SSRF e anti-path-traversal.
+## 5. Rotas e Fluxos Reais do MVP (`Codigo/sistema/` — *Tática*)
+- **Autenticação Local, OAuth 2.0 & Perfil (PostgreSQL 16):**
+  - `POST /api/v1/auth/register` — Cadastro local com senha `bcrypt` (8–72 bytes) e papel global mínimo `AUDITOR` (qualquer campo `role` no payload é rejeitado com `400`, prevenindo elevação de privilégio `CWE-269`).
+  - `POST /api/v1/auth/login` & `GET /api/v1/auth/me` — Autenticação JWT HS256 (`RFC 7519`) com verificação anti-timing e restauração completa da sessão (`avatar_data_url`, `github_username`, `github_connected`).
+  - `GET /api/v1/auth/{github,google}/start` & `POST /api/v1/auth/{github,google}/exchange` — Fluxo OAuth 2.0 (`RFC 6749`) para login e vinculação de conta (`mode=login|connect`) protegido por `state` assinado com HMAC-SHA256, `nonce` de uso único, verificação `email_verified` e armazenamento criptografado do token GitHub com AES-256-GCM (`NIST SP 800-38D`).
+  - `PATCH /api/v1/users/me` — Atualização de nome, vínculo GitHub e avatar validado por *magic bytes* (PNG/JPEG/WebP ≤ 1 MB) armazenado em `users.avatar_data_url` (tela `/profile`).
+- **Descoberta GitHub, RBAC Derivado por Projeto & Workspace Anti-IDOR:**
+  - `GET /api/v1/github/repositories` & `POST /api/v1/github/repositories/import` — Lista repositórios acessíveis pelo token OAuth do usuário e importa projetos derivando o papel *server-side* pelas permissões reais no GitHub (`admin`/`maintain` $\rightarrow$ `MANAGER`, `push`/`write` $\rightarrow$ `DEVELOPER`, `pull`/`triage` $\rightarrow$ `AUDITOR`).
+  - `GET/POST /api/v1/projects`, `GET/POST /api/v1/projects/{id}/members` e `GET /api/v1/projects/{id}/github/collaborators` — Gestão de equipe por projeto (`project_members`) com suporte a convite/alteração de cargo por `email` ou pré-provisionamento por `github_username`, trava *Last-Manager* (`400` ao tentar rebaixar o último `MANAGER` do projeto) e modal estilizado de confirmação em `/projects/$projectId/team`.
+  - `GET/POST /api/v1/projects/{id}/tasks`, `/dependencies`, `/simulations`, `/proposals`, `/draft-risks`, `/events`, `/audit-logs`, `/audit-anchors` — Todas as rotas verificam associação do usuário ao projeto (`403` anti-IDOR), retornam histograma real de 12 faixas na simulação Monte Carlo e persistem estado completo no PostgreSQL 16.
+- **Integração GitHub Real & Webhooks Idempotentes:**
+  - `PUT /api/v1/projects/{id}/github` — Salva repositório e credenciais criptografadas com AES-256-GCM em `project_github_integrations`.
+  - `POST /api/v1/projects/{id}/github/sync` — Sincroniza *issues* reais do GitHub com proteção anti-SSRF (`CWE-918`) e anti-path-traversal (`CWE-22`), mapeando cada *issue* para um UUID v5 determinístico (`RFC 4122`) idempotente no PostgreSQL 16 e registrando eventos sanitizados (`github.sync`) e auditoria (`GITHUB_SYNC`).
+  - `POST /api/v1/webhooks/github/{projectID}` — Receptor de *webhooks* com verificação HMAC-SHA256 em tempo constante e idempotência por `delivery_id` em `project_events`.
 - **Assistente IA Governado:**
-  - `POST /api/v1/projects/{id}/ai/analyze` — Executa síntese de status, rascunho de riscos ou proposta *what-if* passando por sanitização em 5 estágios, rate limit (6/min) e classificador *fail-closed* (aba `/projects/$projectId/assistant` renderizada em texto puro).
+  - `POST /api/v1/projects/{id}/ai/analyze` — Executa síntese de status (`summary`), rascunho de riscos em quarentena (`draft_risk`) ou proposta *what-if* Categoria 2 (`what_if`) via adaptador multi-provedor (`Llama-3` compatível OpenAI/Ollama, `Gemini 2.5 Flash` com `responseMimeType: "application/json"` ou *stub* determinístico), aplicando sanitização NFKC em 5 estágios, *rate limit* (6/min), classificador *fail-closed* e verificador numérico pós-geração.

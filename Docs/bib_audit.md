@@ -2,7 +2,7 @@
 
 Este documento registra a verificação individual de cada entrada em [`Docs/monografia/Referencias.bib`](monografia/Referencias.bib) contra sua fonte primária oficial (CrossRef/DOI, arXiv, ACM Digital Library, IEEE Xplore, SpringerLink, INFORMS, JASA, ISO, NIST, PMI, OWASP e ISBN de editoras), em cumprimento à restrição `C3` de [`CONSTRAINTS.md`](../CONSTRAINTS.md).
 
-## Tabela de Verificação das Entradas (68 referências)
+## Tabela de Verificação das Entradas (72 referências)
 
 Atualização de 13/11/2026: removidas três chaves obsoletas, incorporadas oito referências já citadas e duas normas Unicode. Os registros anteriores foram preservados; esta atualização não representa nova auditoria integral de todas as fontes.
 
@@ -76,3 +76,7 @@ Atualização de 13/11/2026: removidas três chaves obsoletas, incorporadas oito
 | 66 | `li2024finese` | `@inproceedings` | Li, Y.; Ren, Z.; Wang, Z.; Yang, L.; Dong, L.; Zhong, C.; Zhang, H. | 2024 | https://doi.org/10.1145/3597503.3623349; autoria e título conferidos nos metadados Crossref em 13/11/2026 | Verificado em fonte primária |
 | 67 | `unicode15` | `@manual` | Unicode Consortium | 2026 | https://www.unicode.org/reports/tr15/tr15-58.html; revisão 58, normalização por compatibilidade | Verificado em fonte primária |
 | 68 | `unicode39` | `@manual` | Unicode Consortium | 2026 | https://www.unicode.org/reports/tr39/tr39-34.html; revisão 34, mecanismos de caracteres confundíveis | Verificado em fonte primária |
+| 69 | `rfc6749` | `@techreport` | Hardt, D. | 2012 | IETF RFC 6749 (`10.17487/RFC6749`, https://www.rfc-editor.org/rfc/rfc6749) | Verificado em fonte primária |
+| 70 | `rfc7519` | `@techreport` | Jones, M.; Bradley, J.; Sakimura, N. | 2015 | IETF RFC 7519 (`10.17487/RFC7519`, https://www.rfc-editor.org/rfc/rfc7519) | Verificado em fonte primária |
+| 71 | `rfc4122` | `@techreport` | Leach, P.; Mealling, M.; Salz, R. | 2005 | IETF RFC 4122 (`10.17487/RFC4122`, https://www.rfc-editor.org/rfc/rfc4122) | Verificado em fonte primária |
+| 72 | `nistsp80038d` | `@techreport` | Dworkin, M. J. | 2007 | NIST SP 800-38D (`10.6028/NIST.SP.800-38D`, https://doi.org/10.6028/NIST.SP.800-38D) | Verificado em fonte primária |
