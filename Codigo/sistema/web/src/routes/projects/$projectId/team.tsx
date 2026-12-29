@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { AlertTriangle, Github, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { AlertTriangle, Github, RefreshCw, Send, ShieldCheck, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader, RoleBadge, showError } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -36,6 +36,13 @@ interface GitHubCollaboratorItem {
   derived_role: Role;
 }
 
+interface ProjectInviteItem {
+  id: string;
+  github_username: string;
+  role: Role;
+  status: "PENDING" | "ACCEPTED" | "DECLINED";
+}
+
 interface PendingRoleChange {
   label: string;
   email?: string;
@@ -57,6 +64,8 @@ function TeamPage() {
   const isManager = (project?.userRole ?? session?.role) === "MANAGER";
   const [members, setMembers] = useState<ProjectMemberItem[]>([]);
   const [collaborators, setCollaborators] = useState<GitHubCollaboratorItem[]>([]);
+  const [invites, setInvites] = useState<ProjectInviteItem[]>([]);
+  const [invitingLogin, setInvitingLogin] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<Role>("DEVELOPER");
@@ -71,8 +80,12 @@ function TeamPage() {
       const mList = await apiRequest<ProjectMemberItem[]>(`/api/v1/projects/${projectId}/members`);
       setMembers(Array.isArray(mList) ? mList : []);
       if (isManager) {
-        const cList = await apiRequest<GitHubCollaboratorItem[]>(`/api/v1/projects/${projectId}/github/collaborators`).catch(() => []);
+        const [cList, iList] = await Promise.all([
+          apiRequest<GitHubCollaboratorItem[]>(`/api/v1/projects/${projectId}/github/collaborators`).catch(() => []),
+          apiRequest<ProjectInviteItem[]>(`/api/v1/projects/${projectId}/invites`).catch(() => []),
+        ]);
         setCollaborators(Array.isArray(cList) ? cList : []);
+        setInvites(Array.isArray(iList) ? iList : []);
       }
     } catch (error) {
       showError(error);
@@ -113,6 +126,22 @@ function TeamPage() {
   const requestCollaboratorRoleChange = (login: string, nextRole: Role) => {
     const isSelf = (session?.githubUsername ?? "").toLowerCase() === login.toLowerCase();
     setPendingChange({ label: `@${login}`, github_username: login, nextRole, isSelf });
+  };
+
+  const handleSendInvite = async (login: string, role: Role) => {
+    setInvitingLogin(login);
+    try {
+      await apiRequest(`/api/v1/projects/${projectId}/invites`, {
+        method: "POST",
+        body: JSON.stringify({ github_username: login, role }),
+      });
+      toast.success(`Notificação de convite enviada para @${login}.`);
+      await loadData();
+    } catch (error) {
+      showError(error);
+    } finally {
+      setInvitingLogin(null);
+    }
   };
 
   const confirmRoleChange = async () => {
@@ -241,36 +270,57 @@ function TeamPage() {
             <div className="space-y-2">
               {collaborators.map((c) => {
                 const linkedMember = members.find((m) => (m.github_username ?? "").toLowerCase() === c.login.toLowerCase());
+                const lastInvite = invites.find((inv) => inv.github_username.toLowerCase() === c.login.toLowerCase());
                 const effectiveRole = linkedMember?.role ?? c.derived_role;
+                const statusLabel = linkedMember
+                  ? "Membro ativo no projeto"
+                  : lastInvite?.status === "PENDING"
+                    ? "Convite pendente"
+                    : lastInvite?.status === "DECLINED"
+                      ? "Convite recusado"
+                      : "Derivado do repositório GitHub";
                 return (
-                  <div key={c.login} className="flex items-center justify-between gap-3 rounded-lg border bg-background p-3">
+                  <div key={c.login} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-background p-3">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-secondary font-mono text-[11px] font-semibold">
                         {c.login.slice(0, 2).toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <div className="truncate font-mono text-xs font-medium">@{c.login}</div>
-                        <div className="truncate text-[11px] text-muted-foreground">
-                          {linkedMember ? "Membro ativo no projeto" : "Derivado do repositório GitHub"}
-                        </div>
+                        <div className="truncate text-[11px] text-muted-foreground">{statusLabel}</div>
                       </div>
                     </div>
-                    {isManager && !isMockMode ? (
-                      <Select
-                        value={effectiveRole}
-                        disabled={submitting}
-                        onValueChange={(v) => requestCollaboratorRoleChange(c.login, v as Role)}
-                      >
-                        <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="MANAGER">Gestor</SelectItem>
-                          <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
-                          <SelectItem value="AUDITOR">Auditor</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      <RoleBadge role={effectiveRole} />
-                    )}
+                    <div className="flex items-center gap-2">
+                      {isManager && !isMockMode && !linkedMember && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 gap-1.5 text-xs"
+                          disabled={invitingLogin === c.login}
+                          onClick={() => void handleSendInvite(c.login, effectiveRole)}
+                        >
+                          <Send className="h-3 w-3" />
+                          {invitingLogin === c.login ? "Enviando…" : lastInvite?.status === "DECLINED" || lastInvite?.status === "PENDING" ? "Reenviar" : "Convidar"}
+                        </Button>
+                      )}
+                      {isManager && !isMockMode ? (
+                        <Select
+                          value={effectiveRole}
+                          disabled={submitting}
+                          onValueChange={(v) => requestCollaboratorRoleChange(c.login, v as Role)}
+                        >
+                          <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="MANAGER">Gestor</SelectItem>
+                            <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
+                            <SelectItem value="AUDITOR">Auditor</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <RoleBadge role={effectiveRole} />
+                      )}
+                    </div>
                   </div>
                 );
               })}

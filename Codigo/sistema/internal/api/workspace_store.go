@@ -13,6 +13,7 @@ import (
 // WorkspacePersister abstracts PostgreSQL 16 persistence for projects, tasks, dependencies, GitHub links and audit trails.
 type WorkspacePersister interface {
 	UpsertProject(ctx context.Context, p domain.Project) error
+	ArchiveProject(ctx context.Context, projectID string) error
 	ListProjectsByUser(ctx context.Context, userID string) ([]domain.Project, error)
 	UpsertTask(ctx context.Context, t domain.Task) error
 	ListTasks(ctx context.Context, projectID string) ([]domain.Task, error)

@@ -292,6 +292,7 @@ func (s *Server) handleOAuthGitHubExchange(w http.ResponseWriter, r *http.Reques
 			writeErr(w, http.StatusInternalServerError, "failed to link github account")
 			return
 		}
+		updated = s.syncGitHubAvatarIfEmpty(r.Context(), updated, ghUser.AvatarURL)
 		writeJSON(w, http.StatusOK, map[string]any{"mode": "connect", "user": updated})
 		return
 	}
@@ -309,6 +310,7 @@ func (s *Server) handleOAuthGitHubExchange(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, "failed to complete github login")
 		return
 	}
+	user = s.syncGitHubAvatarIfEmpty(r.Context(), user, ghUser.AvatarURL)
 	s.respondWithSession(w, http.StatusOK, user)
 }
 
@@ -358,9 +360,10 @@ func (s *Server) handleOAuthGoogleExchange(w http.ResponseWriter, r *http.Reques
 }
 
 type githubProfile struct {
-	ID    string
-	Login string
-	Name  string
+	ID        string
+	Login     string
+	Name      string
+	AvatarURL string
 }
 
 func (s *Server) exchangeGitHubCode(ctx context.Context, code string) (string, error) {
@@ -414,9 +417,10 @@ func (s *Server) fetchGitHubProfile(ctx context.Context, accessToken string) (gi
 		return githubProfile{}, fmt.Errorf("github user status %d", resp.StatusCode)
 	}
 	var raw struct {
-		ID    int64  `json:"id"`
-		Login string `json:"login"`
-		Name  string `json:"name"`
+		ID        int64  `json:"id"`
+		Login     string `json:"login"`
+		Name      string `json:"name"`
+		AvatarURL string `json:"avatar_url"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxOAuthRespBytes)).Decode(&raw); err != nil {
 		return githubProfile{}, err
@@ -428,7 +432,61 @@ func (s *Server) fetchGitHubProfile(ctx context.Context, accessToken string) (gi
 	if name == "" {
 		name = raw.Login
 	}
-	return githubProfile{ID: strconv.FormatInt(raw.ID, 10), Login: raw.Login, Name: name}, nil
+	return githubProfile{ID: strconv.FormatInt(raw.ID, 10), Login: raw.Login, Name: name, AvatarURL: strings.TrimSpace(raw.AvatarURL)}, nil
+}
+
+func (s *Server) syncGitHubAvatarIfEmpty(ctx context.Context, user storage.UserRecord, avatarURL string) storage.UserRecord {
+	if strings.TrimSpace(user.AvatarDataURL) != "" || strings.TrimSpace(avatarURL) == "" {
+		return user
+	}
+	dataURL, err := s.fetchGitHubAvatarDataURL(ctx, avatarURL)
+	if err != nil || dataURL == "" {
+		return user
+	}
+	updated, err := s.users.UpdateUserProfile(ctx, storage.ProfileUpdate{
+		UserID:         user.ID,
+		Name:           user.Name,
+		AvatarDataURL:  &dataURL,
+		GitHubUsername: user.GitHubUsername,
+	})
+	if err != nil {
+		return user
+	}
+	return updated
+}
+
+func (s *Server) fetchGitHubAvatarDataURL(ctx context.Context, rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() != "avatars.githubusercontent.com" {
+		return "", errors.New("untrusted github avatar host")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "gdg-tcc2-core-pm")
+	resp, err := s.oauthHTTPClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("github avatar status %d", resp.StatusCode)
+	}
+	const maxBytes = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil || len(body) == 0 || len(body) > maxBytes {
+		return "", errors.New("invalid github avatar size")
+	}
+	mime := http.DetectContentType(body)
+	if mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" {
+		return "", errors.New("unsupported github avatar mime")
+	}
+	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(body)
+	if err := auth.ValidateAvatarDataURL(dataURL); err != nil {
+		return "", err
+	}
+	return dataURL, nil
 }
 
 func (s *Server) fetchGitHubVerifiedEmail(ctx context.Context, accessToken string) (string, error) {

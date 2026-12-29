@@ -209,7 +209,8 @@ func (s *Server) handleImportGitHubRepo(w http.ResponseWriter, r *http.Request) 
 	}, user.ID)
 
 	importedTasks := s.importInitialGitHubIssues(r.Context(), tok, projectID, req.RepoOwner, req.RepoName)
-	s.appendAuditEvent(projectID, user.ID, "GITHUB_REPO_IMPORTED", fmt.Sprintf(`{"repository":"%s","imported_tasks":%d}`, repo.FullName, importedTasks))
+	notifiedCount := s.notifyMatchingGitHubCollaborators(r.Context(), tok, projectID, project.Name, req.RepoOwner, req.RepoName, user)
+	s.appendAuditEvent(projectID, user.ID, "GITHUB_REPO_IMPORTED", fmt.Sprintf(`{"repository":"%s","imported_tasks":%d,"notified_collaborators":%d}`, repo.FullName, importedTasks, notifiedCount))
 	if s.pg != nil {
 		_ = s.pg.InsertProjectEvent(r.Context(), storage.ProjectEventRecord{
 			ID:          newUUIDv4(),
@@ -222,10 +223,11 @@ func (s *Server) handleImportGitHubRepo(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"project":        project,
-		"derived_role":   derivedRole,
-		"repository":     repo.FullName,
-		"imported_tasks": importedTasks,
+		"project":                project,
+		"derived_role":           derivedRole,
+		"repository":             repo.FullName,
+		"imported_tasks":         importedTasks,
+		"notified_collaborators": notifiedCount,
 	})
 }
 

@@ -446,6 +446,17 @@ func (m *MemoryUserStore) GetUserByID(_ context.Context, userID string) (storage
 	return u, nil
 }
 
+func (m *MemoryUserStore) GetUserByGitHubUsername(_ context.Context, username string) (storage.UserRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, u := range m.byID {
+		if strings.EqualFold(u.GitHubUsername, username) && u.GitHubUsername != "" {
+			return u, nil
+		}
+	}
+	return storage.UserRecord{}, sql.ErrNoRows
+}
+
 func (m *MemoryUserStore) UpdateUserProfile(_ context.Context, up storage.ProfileUpdate) (storage.UserRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

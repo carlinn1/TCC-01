@@ -48,6 +48,33 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
+	if err != nil || role != auth.RoleManager {
+		writeErr(w, http.StatusForbidden, "only project MANAGER can delete this project")
+		return
+	}
+	if s.pg != nil {
+		if err := s.pg.ArchiveProject(r.Context(), projectID); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to archive project")
+			return
+		}
+		_ = s.pg.InsertAuditLog(r.Context(), projectID, claims.Sub, "ARCHIVE_PROJECT", `{"archived":true}`)
+	}
+	s.store.mu.Lock()
+	delete(s.store.projects, projectID)
+	delete(s.store.tasks, projectID)
+	delete(s.store.deps, projectID)
+	delete(s.store.github, projectID)
+	delete(s.store.proposals, projectID)
+	delete(s.store.draftRisks, projectID)
+	delete(s.store.auditLogs, projectID)
+	s.store.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "project_id": projectID})
+}
+
 func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	if !s.isProjectMember(r, projectID) {

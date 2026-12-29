@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Bell, Boxes, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Github, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sparkles, Sun, User, Users, X } from "lucide-react";
+import { Boxes, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Github, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sparkles, Sun, User, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { Logo, LogoMark } from "@/components/logo";
 import { RoleBadge } from "@/components/common";
+import { NotificationsBell } from "@/components/notifications-dialog";
 import { Button } from "@/components/ui/button";
 import { useDemo } from "@/lib/demo-store";
 import { isMockMode } from "@/lib/api-client";
@@ -120,11 +121,7 @@ export function AppShell({ children, projectId }: { children: ReactNode; project
           {isMockMode && <span className="hidden rounded-md border border-warning/25 bg-warning-soft px-2 py-1 font-mono text-[9px] text-warning sm:inline">DEMO</span>}
           {project && <div className="hidden items-center gap-1.5 text-[10px] text-muted-foreground xl:flex"><Github className="h-3.5 w-3.5" /><span className="font-mono">{project.repository}</span><span className="h-1.5 w-1.5 rounded-full bg-success" /></div>}
           <Button variant="ghost" size="icon-sm" onClick={toggleTheme} aria-label={theme === "light" ? "Ativar modo escuro" : "Ativar modo claro"} title={theme === "light" ? "Modo escuro" : "Modo claro"}>{theme === "light" ? <Moon /> : <Sun />}</Button>
-          {project && (
-            <Button variant="ghost" size="icon-sm" asChild className="relative">
-              <Link to="/projects/$projectId/approvals" params={{ projectId: project.id }} aria-label="Propostas pendentes"><Bell />{pending > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-destructive ring-2 ring-background" />}</Link>
-            </Button>
-          )}
+          <NotificationsBell proposalCount={pending} projectId={project?.id} />
           <Link to="/profile" className="hidden items-center gap-2 border-l pl-3 transition-opacity hover:opacity-80 sm:flex" title="Abrir Meu Perfil">
             {session.avatarDataUrl ? (
               <img src={session.avatarDataUrl} alt={session.name} className="h-8 w-8 rounded-full object-cover" />

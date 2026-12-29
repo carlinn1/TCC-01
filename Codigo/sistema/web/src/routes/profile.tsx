@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ChangeEvent, type FormEvent } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Camera, CheckCircle2, Download, Github, KeyRound, Link2, RefreshCw, Save, User } from "lucide-react";
+import { Camera, CheckCircle2, Download, Github, Link2, RefreshCw, Save, User } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader, RoleBadge, showError } from "@/components/common";
@@ -25,7 +25,7 @@ export const Route = createFileRoute("/profile")({
   head: () => ({
     meta: [
       { title: "Meu Perfil · Tática" },
-      { name: "description", content: "Gerencie nome, foto de perfil, conta GitHub e senha." },
+      { name: "description", content: "Gerencie nome, foto de perfil e conta GitHub." },
     ],
   }),
   component: ProfilePage,
@@ -40,8 +40,6 @@ function ProfilePage() {
   const [name, setName] = useState(session?.name ?? "");
   const [githubUsername, setGithubUsername] = useState(session?.githubUsername ?? "");
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(session?.avatarDataUrl);
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [connectingGitHub, setConnectingGitHub] = useState(false);
   const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
@@ -119,11 +117,7 @@ function ProfilePage() {
         name: name.trim(),
         githubUsername: githubUsername.trim(),
         avatarDataUrl: avatarPreview,
-        currentPassword: currentPassword || undefined,
-        newPassword: newPassword || undefined,
       });
-      setCurrentPassword("");
-      setNewPassword("");
       toast.success("Perfil atualizado com sucesso.");
     } catch (error) {
       showError(error);
@@ -137,7 +131,7 @@ function ProfilePage() {
   return (
     <AppShell>
       <div className="mx-auto max-w-2xl px-4 py-6 sm:px-6">
-        <PageHeader eyebrow="Conta & Identidade" title="Meu Perfil" description="Atualize sua foto, nome de exibição, usuário GitHub e credenciais de acesso." />
+        <PageHeader eyebrow="Conta & Identidade" title="Meu Perfil" description="Atualize sua foto, nome de exibição e conexão com o GitHub." />
         <form onSubmit={handleSubmit} className="space-y-6 rounded-xl border bg-card p-6">
           <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center">
             <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-full border bg-secondary">
@@ -271,20 +265,6 @@ function ProfilePage() {
               )}
             </div>
           )}
-
-          <div className="border-t pt-5">
-            <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"><KeyRound className="h-3.5 w-3.5" />Alterar senha (opcional)</div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor={`${id}-curr-pass`}>Senha atual</Label>
-                <Input id={`${id}-curr-pass`} type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} autoComplete="current-password" />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor={`${id}-new-pass`}>Nova senha (8–72 bytes)</Label>
-                <Input id={`${id}-new-pass`} type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" />
-              </div>
-            </div>
-          </div>
 
           <div className="flex justify-end">
             <Button type="submit" disabled={saving}><Save className="h-4 w-4" />{saving ? "Salvando…" : "Salvar alterações"}</Button>

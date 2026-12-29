@@ -31,9 +31,10 @@ type Store struct {
 	tasks      map[string][]domain.Task
 	deps       map[string][]domain.Dependency
 	github     map[string]storedGitHubIntegration
-	proposals  map[string][]AIProposalRecord
-	draftRisks map[string][]DraftRiskRecord
-	auditLogs  map[string][]audit.LogEntry
+	proposals     map[string][]AIProposalRecord
+	draftRisks    map[string][]DraftRiskRecord
+	auditLogs     map[string][]audit.LogEntry
+	notifications []ProjectNotification
 }
 
 // NewStore initializes a thread-safe store.
@@ -101,6 +102,11 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("POST /api/v1/github/repositories/import", anyRole(http.HandlerFunc(s.handleImportGitHubRepo)))
 	s.mux.Handle("GET /api/v1/projects", anyRole(http.HandlerFunc(s.handleListProjects)))
 	s.mux.Handle("POST /api/v1/projects", anyRole(http.HandlerFunc(s.handleCreateProject)))
+	s.mux.Handle("DELETE /api/v1/projects/{projectID}", anyRole(http.HandlerFunc(s.handleDeleteProject)))
+	s.mux.Handle("GET /api/v1/notifications", anyRole(http.HandlerFunc(s.handleListNotifications)))
+	s.mux.Handle("POST /api/v1/notifications/{notificationID}/respond", anyRole(http.HandlerFunc(s.handleRespondNotification)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/invites", anyRole(http.HandlerFunc(s.handleListProjectInvites)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/invites", anyRole(http.HandlerFunc(s.handleSendProjectInvite)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/members", anyRole(http.HandlerFunc(s.handleListMembers)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/members", anyRole(http.HandlerFunc(s.handleInviteMember)))
 	s.mux.Handle("PUT /api/v1/projects/{projectID}/github", anyRole(http.HandlerFunc(s.handleConfigureGitHub)))

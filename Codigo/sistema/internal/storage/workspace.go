@@ -95,7 +95,14 @@ SELECT p.id, p.name, p.target_days, p.state_version, p.baseline_version, p.c_rev
   FROM projects p
   JOIN project_members pm ON pm.project_id = p.id
  WHERE pm.user_id = $1
+   AND p.archived_at IS NULL
  ORDER BY p.created_at DESC`
+
+	sqlArchiveProject = `
+UPDATE projects
+   SET archived_at = now()
+ WHERE id = $1
+   AND archived_at IS NULL`
 
 	sqlListDependencies = `
 SELECT project_id, pred_id, succ_id
@@ -133,6 +140,12 @@ func (r *PostgresRepository) ListProjectsByUser(ctx context.Context, userID stri
 		out = append(out, p)
 	}
 	return out, ignoreNoRows(rows.Err())
+}
+
+// ArchiveProject soft-deletes a project so immutable audit_logs (ON DELETE RESTRICT) remain intact.
+func (r *PostgresRepository) ArchiveProject(ctx context.Context, projectID string) error {
+	_, err := r.db.ExecContext(ctx, sqlArchiveProject, projectID)
+	return err
 }
 
 // ListDependencies returns all FS edges for a single project.

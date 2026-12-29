@@ -70,6 +70,14 @@ SELECT id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), gith
   FROM users
  WHERE github_id = $1`
 
+	sqlSelectUserByGitHubUsername = `
+SELECT id, name, email, password_hash, role, COALESCE(avatar_data_url, ''), github_username, COALESCE(google_sub, ''), COALESCE(github_id, ''), github_token_encrypted, created_at
+  FROM users
+ WHERE lower(github_username) = lower($1)
+   AND github_username <> ''
+ ORDER BY (github_token_encrypted <> '') DESC, created_at ASC
+ LIMIT 1`
+
 	sqlUpdateUserProfile = `
 UPDATE users
    SET name = $2,
@@ -111,6 +119,11 @@ SELECT pm.project_id, u.id, u.name, u.email, pm.role, COALESCE(u.avatar_data_url
  WHERE pm.project_id = $1
  ORDER BY pm.created_at ASC`
 )
+
+// GetUserByGitHubUsername finds a connected Tática user by GitHub login (case-insensitive).
+func (r *PostgresRepository) GetUserByGitHubUsername(ctx context.Context, username string) (UserRecord, error) {
+	return scanUser(r.db.QueryRowContext(ctx, sqlSelectUserByGitHubUsername, username))
+}
 
 func scanUser(row RowScanner) (UserRecord, error) {
 	var u UserRecord

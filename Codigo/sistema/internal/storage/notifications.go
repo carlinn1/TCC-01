@@ -1,0 +1,102 @@
+package storage
+
+import (
+	"context"
+	"time"
+
+	"github.com/carlinn1/tcc-sistema/internal/auth"
+)
+
+// NotificationRecord mirrors project_notifications rows in PostgreSQL 16.
+type NotificationRecord struct {
+	ID            string
+	ProjectID     string
+	ProjectName   string
+	Repository    string
+	RecipientID   string
+	InvitedByID   string
+	InvitedByName string
+	Role          auth.Role
+	Status        string
+	CreatedAt     time.Time
+	RespondedAt   *time.Time
+}
+
+const (
+	sqlUpsertNotification = `
+INSERT INTO project_notifications (id, project_id, recipient_id, invited_by, repository, project_name, role, status, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, invited_by = EXCLUDED.invited_by, created_at = EXCLUDED.created_at`
+
+	sqlListNotificationsByRecipient = `
+SELECT n.id, n.project_id, n.project_name, n.repository, n.recipient_id, n.invited_by, u.name, n.role, n.status, n.created_at, n.responded_at
+  FROM project_notifications n
+  JOIN users u ON u.id = n.invited_by
+ WHERE n.recipient_id = $1
+ ORDER BY n.created_at DESC
+ LIMIT 50`
+
+	sqlListNotificationsByProject = `
+SELECT n.id, n.project_id, n.project_name, n.repository, n.recipient_id, n.invited_by, u.name, n.role, n.status, n.created_at, n.responded_at
+  FROM project_notifications n
+  JOIN users u ON u.id = n.invited_by
+ WHERE n.project_id = $1
+ ORDER BY n.created_at DESC
+ LIMIT 100`
+
+	sqlUpdateNotificationStatus = `
+UPDATE project_notifications
+   SET status = $2,
+       responded_at = $3
+ WHERE id = $1`
+)
+
+// UpsertNotification persists a project invitation in PostgreSQL 16.
+func (r *PostgresRepository) UpsertNotification(ctx context.Context, n NotificationRecord) error {
+	_, err := r.db.ExecContext(ctx, sqlUpsertNotification, n.ID, n.ProjectID, n.RecipientID, n.InvitedByID, n.Repository, n.ProjectName, n.Role, n.Status, n.CreatedAt)
+	return err
+}
+
+// ListNotificationsByRecipient returns notifications belonging exclusively to recipientID (anti-IDOR).
+func (r *PostgresRepository) ListNotificationsByRecipient(ctx context.Context, recipientID string) ([]NotificationRecord, error) {
+	rows, err := r.db.QueryContext(ctx, sqlListNotificationsByRecipient, recipientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNotifications(rows)
+}
+
+// ListNotificationsByProject returns invitations sent for a specific project.
+func (r *PostgresRepository) ListNotificationsByProject(ctx context.Context, projectID string) ([]NotificationRecord, error) {
+	rows, err := r.db.QueryContext(ctx, sqlListNotificationsByProject, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNotifications(rows)
+}
+
+// UpdateNotificationStatus updates the status and response timestamp of a notification.
+func (r *PostgresRepository) UpdateNotificationStatus(ctx context.Context, id, status string, respondedAt time.Time) error {
+	_, err := r.db.ExecContext(ctx, sqlUpdateNotificationStatus, id, status, respondedAt)
+	return err
+}
+
+func scanNotifications(rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}) ([]NotificationRecord, error) {
+	out := make([]NotificationRecord, 0)
+	for rows.Next() {
+		var n NotificationRecord
+		var roleStr string
+		if err := rows.Scan(&n.ID, &n.ProjectID, &n.ProjectName, &n.Repository, &n.RecipientID, &n.InvitedByID, &n.InvitedByName, &roleStr, &n.Status, &n.CreatedAt, &n.RespondedAt); err != nil {
+			return nil, err
+		}
+		n.Role = auth.Role(roleStr)
+		out = append(out, n)
+	}
+	return out, ignoreNoRows(rows.Err())
+}

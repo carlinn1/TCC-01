@@ -88,3 +88,19 @@ func TestAPIRunSimulationReturnsQuantilesAndAlerts(t *testing.T) {
 		t.Fatalf("expected 200 from simulation endpoint, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAPIDeleteProjectRBACAndRemoval(t *testing.T) {
+	srv, mgr, dev := setupTestServer(t)
+	doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects", mgr, `{"id":"p1","name":"TCC2","target_days":20}`})
+
+	if rec := doJSON(srv, jsonReq{http.MethodDelete, "/api/v1/projects/p1", dev, ""}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-MANAGER deleting project, got %d", rec.Code)
+	}
+	if rec := doJSON(srv, jsonReq{http.MethodDelete, "/api/v1/projects/p1", mgr, ""}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for MANAGER deleting project, got %d: %s", rec.Code, rec.Body.String())
+	}
+	list := doJSON(srv, jsonReq{http.MethodGet, "/api/v1/projects", mgr, ""})
+	if bytes.Contains(list.Body.Bytes(), []byte(`"p1"`)) {
+		t.Fatalf("deleted project p1 should not appear in list: %s", list.Body.String())
+	}
+}
