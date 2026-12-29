@@ -7,8 +7,152 @@ import { RoleBadge } from "@/components/common";
 import { NotificationsBell } from "@/components/notifications-dialog";
 import { Button } from "@/components/ui/button";
 import { useDemo } from "@/lib/demo-store";
-import { isMockMode } from "@/lib/api-client";
+import { apiRequest, isMockMode } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
+
+type SyncStatusPayload = {
+  mode: string;
+  sync_status: string;
+  in_flight: boolean;
+  interval_seconds: number;
+  next_sync_at?: string;
+  last_error?: string;
+};
+
+function formatInterval(sec: number): string {
+  if (sec >= 60) return `${Math.round(sec / 60)}m`;
+  return `${sec}s`;
+}
+
+function formatCountdown(remainingSec: number): string {
+  const clamped = Math.max(0, Math.floor(remainingSec));
+  if (clamped < 60) return `${clamped}s`;
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function computeRemainingSec(nextSyncAt?: string): number | null {
+  if (!nextSyncAt) return null;
+  const target = Date.parse(nextSyncAt);
+  if (Number.isNaN(target)) return null;
+  return Math.max(0, Math.ceil((target - Date.now()) / 1000));
+}
+
+function SyncStatusPill({ projectId, repository }: { projectId: string; repository: string }) {
+  const [status, setStatus] = useState<SyncStatusPayload | null>(null);
+  const [remainingSec, setRemainingSec] = useState<number | null>(null);
+  const [isVisible, setIsVisible] = useState(() => (typeof document === "undefined" ? true : document.visibilityState === "visible"));
+
+  useEffect(() => {
+    if (isMockMode) return;
+    let cancelled = false;
+    const fetchStatus = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const res = await apiRequest<SyncStatusPayload>(`/api/v1/projects/${projectId}/github/sync-status?background=1`);
+        if (!cancelled) {
+          setStatus(res);
+          setRemainingSec(computeRemainingSec(res.next_sync_at));
+        }
+      } catch {
+        // Keep header non-blocking if status endpoint temporarily fails.
+      }
+    };
+    void fetchStatus();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void fetchStatus();
+    }, 15000);
+    const onVisibility = () => {
+      const visible = document.visibilityState === "visible";
+      setIsVisible(visible);
+      if (visible) void fetchStatus();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [projectId]);
+
+  // Local 1-second countdown (zero extra HTTP requests); pauses when tab is hidden.
+  useEffect(() => {
+    if (isMockMode || !isVisible || !status?.next_sync_at) return;
+    if (status.mode !== "ACTIVE" && status.mode !== "BACKOFF") return;
+    if (status.in_flight) return;
+
+    let refreshTimer: number | undefined;
+    let didRefresh = false;
+    const tick = () => {
+      const rem = computeRemainingSec(status.next_sync_at);
+      setRemainingSec(rem);
+      if (rem === 0 && !didRefresh) {
+        didRefresh = true;
+        refreshTimer = window.setTimeout(async () => {
+          if (document.visibilityState !== "visible") return;
+          try {
+            const res = await apiRequest<SyncStatusPayload>(`/api/v1/projects/${projectId}/github/sync-status?background=1`);
+            setStatus(res);
+            setRemainingSec(computeRemainingSec(res.next_sync_at));
+          } catch {
+            // Next 15s poll will retry.
+          }
+        }, 1200);
+      }
+    };
+    tick();
+    const interval = window.setInterval(tick, 1000);
+    return () => {
+      window.clearInterval(interval);
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+    };
+  }, [isVisible, projectId, status?.in_flight, status?.mode, status?.next_sync_at]);
+
+  const hasError = status?.mode === "PAUSED_AUTH" || status?.mode === "BACKOFF";
+  const isScheduledZero = (status?.mode === "ACTIVE" || status?.mode === "BACKOFF") && remainingSec === 0;
+  const isSyncingNow = Boolean(status?.in_flight) || isScheduledZero;
+  const dotClass = isSyncingNow
+    ? "bg-primary animate-pulse"
+    : hasError
+      ? "bg-destructive"
+      : status?.mode === "IDLE"
+        ? "bg-muted-foreground/50"
+        : "bg-success";
+
+  let label: string | null = null;
+  if (isSyncingNow) {
+    label = "Sincronizando…";
+  } else if (status?.mode === "PAUSED_AUTH") {
+    label = "Sincronização pausada";
+  } else if (status?.mode === "IDLE") {
+    label = "Sincronização ociosa";
+  } else if (status?.mode === "BACKOFF") {
+    label = remainingSec !== null ? `Retenta em ${formatCountdown(remainingSec)}` : "Retentando em breve";
+  } else if (status) {
+    label = remainingSec !== null ? `Sincroniza em ${formatCountdown(remainingSec)}` : `Intervalo ${formatInterval(status.interval_seconds)}`;
+  }
+
+  const tooltipParts = [repository];
+  if (status) {
+    tooltipParts.push(`Intervalo atual: ${formatInterval(status.interval_seconds)}`);
+    if (status.last_error) tooltipParts.push(status.last_error);
+  }
+  const title = tooltipParts.join(" · ");
+
+  return (
+    <div className="hidden items-center gap-1.5 text-[10px] text-muted-foreground xl:flex" title={title}>
+      <Github className="h-3.5 w-3.5" />
+      <span className="font-mono">{repository}</span>
+      <span className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
+      {label && (
+        <span className={cn("rounded bg-secondary px-1.5 py-0.5 font-mono text-[9px] tabular-nums", hasError && "bg-danger-soft text-destructive")}>
+          {label}
+        </span>
+      )}
+    </div>
+  );
+}
 
 const navClass = "flex h-10 items-center gap-3 rounded-lg px-3 text-[13px] font-medium text-sidebar-foreground/75 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground";
 const activeClass = "bg-sidebar-accent text-sidebar-accent-foreground";
@@ -139,7 +283,7 @@ export function AppShell({ children, projectId }: { children: ReactNode; project
             ) : <div className="text-xs font-medium text-muted-foreground">Portfólio de projetos</div>}
           </div>
           {isMockMode && <span className="hidden rounded-md border border-warning/25 bg-warning-soft px-2 py-1 font-mono text-[9px] text-warning sm:inline">DEMO</span>}
-          {project && <div className="hidden items-center gap-1.5 text-[10px] text-muted-foreground xl:flex"><Github className="h-3.5 w-3.5" /><span className="font-mono">{project.repository}</span><span className="h-1.5 w-1.5 rounded-full bg-success" /></div>}
+          {project && <SyncStatusPill projectId={project.id} repository={project.repository} />}
           <Button variant="ghost" size="icon-sm" onClick={toggleTheme} aria-label={theme === "light" ? "Ativar modo escuro" : "Ativar modo claro"} title={theme === "light" ? "Modo escuro" : "Modo claro"}>{theme === "light" ? <Moon /> : <Sun />}</Button>
           <NotificationsBell proposalCount={pending} projectId={project?.id} />
           <Link to="/profile" className="hidden items-center gap-2 border-l pl-3 transition-opacity hover:opacity-80 sm:flex" title="Abrir Meu Perfil">

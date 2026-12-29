@@ -46,6 +46,12 @@ func main() {
 	}
 
 	apiSrv := api.NewServerWithUsers(api.NewStore(), userStore, verifier)
+	autoSyncCtx, stopAutoSync := context.WithCancel(context.Background())
+	apiSrv.StartAutoSync(autoSyncCtx)
+	defer func() {
+		stopAutoSync()
+		apiSrv.StopAutoSync()
+	}()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

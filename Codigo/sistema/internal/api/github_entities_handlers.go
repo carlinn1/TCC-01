@@ -121,6 +121,7 @@ func (s *Server) handleListActivity(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
+	s.touchProjectSync(r, projectID)
 	items := s.collectActivityItems(r.Context(), projectID)
 	tf := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("type")))
 	qf := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))

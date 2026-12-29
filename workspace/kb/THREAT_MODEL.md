@@ -1,4 +1,4 @@
-<!-- aegis-surface-hash: 8ffdf51842da0d47 -->
+<!-- aegis-surface-hash: 08b671546d67378b -->
 # Threat Model — Gêmeo Digital Governado (STRIDE × OWASP LLM 2025)
 
 > **Fonte de Verdade:** Seções 4.4 e 4.5 de [Docs/monografia/Main.tex](../../Docs/monografia/Main.tex).

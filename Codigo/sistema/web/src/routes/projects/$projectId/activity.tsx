@@ -7,7 +7,8 @@ import { EmptyState, PageHeader } from "@/components/common";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { apiRequest, isMockMode } from "@/lib/api-client";
+import { ApiError, apiRequest, isMockMode } from "@/lib/api-client";
+import { useDemo } from "@/lib/demo-store";
 
 export const Route = createFileRoute("/projects/$projectId/activity")({
   component: ActivityPage,
@@ -41,12 +42,22 @@ function TypeIcon({ type }: { type: string }) {
 
 function ActivityPage() {
   const { projectId } = Route.useParams();
+  const { state, session } = useDemo();
+  const project = state.projects.find((item) => item.id === projectId);
+  const canManualSync = (project?.userRole ?? session?.role) === "MANAGER";
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(!isMockMode);
   const [syncing, setSyncing] = useState(false);
+  const [cooldownSec, setCooldownSec] = useState(0);
   const [activeTarget, setActiveTarget] = useState<ActivityDetailTarget | null>(null);
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const t = window.setTimeout(() => setCooldownSec((prev) => Math.max(0, prev - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [cooldownSec]);
 
   const extractRef = (item: ActivityItem): string => {
     if (item.type === "ISSUE") {
@@ -63,53 +74,68 @@ function ActivityPage() {
   filtersRef.current = { typeFilter, query };
   const reqSeqRef = useRef(0);
 
-  const loadActivity = useCallback(async (override?: { typeFilter: string; query: string }) => {
+  const loadActivity = useCallback(async (override?: { typeFilter: string; query: string }, background = false) => {
     if (isMockMode) return;
     const active = override ?? filtersRef.current;
     const qs = new URLSearchParams();
     if (active.typeFilter !== "ALL") qs.set("type", active.typeFilter);
     if (active.query.trim()) qs.set("q", active.query.trim());
+    if (background) qs.set("background", "1");
     const seq = ++reqSeqRef.current;
-    setLoading(true);
+    if (!background) setLoading(true);
     try {
       const res = await apiRequest<ActivityItem[]>(`/api/v1/projects/${projectId}/activity?${qs.toString()}`);
       if (seq === reqSeqRef.current) setItems(Array.isArray(res) ? res : []);
     } catch {
-      if (seq === reqSeqRef.current) setItems([]);
+      if (seq === reqSeqRef.current && !background) setItems([]);
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false);
+      if (seq === reqSeqRef.current && !background) setLoading(false);
     }
   }, [projectId]);
 
-  const syncNow = useCallback(async (silent = false) => {
-    if (isMockMode) return;
-    if (!silent) setSyncing(true);
+  const syncNow = useCallback(async () => {
+    if (isMockMode || !canManualSync || cooldownSec > 0) return;
+    setSyncing(true);
     try {
-      const res = await apiRequest<{ synced_tasks?: number; synced_prs?: number; synced_commits?: number }>(`/api/v1/projects/${projectId}/github/sync`, { method: "POST" });
-      if (!silent) {
+      const res = await apiRequest<{ synced_tasks?: number; synced_prs?: number; synced_commits?: number; sync_status?: string; message?: string }>(`/api/v1/projects/${projectId}/github/sync`, { method: "POST" });
+      if (res.sync_status === "SYNCING") {
+        toast.info(res.message ?? "Sincronização já em andamento.");
+      } else {
         toast.success(`Sincronizado: ${res.synced_tasks ?? 0} issues, ${res.synced_prs ?? 0} PRs e ${res.synced_commits ?? 0} commits.`);
+        setCooldownSec(10);
       }
-      await loadActivity(filtersRef.current);
+      await loadActivity(filtersRef.current, true);
     } catch (err) {
-      if (!silent) toast.error(err instanceof Error ? err.message : "Falha ao sincronizar com o GitHub.");
+      if (err instanceof ApiError && err.status === 429) {
+        const wait = err.retryAfterSeconds ?? 10;
+        setCooldownSec(wait);
+        toast.info(`Aguarde ${wait}s antes de sincronizar novamente.`);
+      } else {
+        toast.error(err instanceof Error ? err.message : "Falha ao sincronizar com o GitHub.");
+      }
     } finally {
-      if (!silent) setSyncing(false);
+      setSyncing(false);
     }
-  }, [projectId, loadActivity]);
+  }, [projectId, loadActivity, canManualSync, cooldownSec]);
 
   useEffect(() => {
-    void loadActivity({ typeFilter, query });
+    void loadActivity({ typeFilter, query }, false);
   }, [typeFilter, query, loadActivity]);
 
   useEffect(() => {
     if (isMockMode) return;
-    void syncNow(true);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void syncNow(true);
-    }, 30000);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId]);
+    const poll = () => {
+      if (document.visibilityState === "visible") {
+        void loadActivity(filtersRef.current, true);
+      }
+    };
+    const timer = window.setInterval(poll, 30000);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
+    };
+  }, [projectId, loadActivity]);
 
   return (
     <>
@@ -118,10 +144,10 @@ function ActivityPage() {
         title="Atividade do repositório"
         description="Linha do tempo de issues, pull requests, commits sanitizados e execuções de CI. A autoria é restrita aos membros deste projeto e nunca é enviada à IA."
         actions={
-          !isMockMode ? (
-            <Button variant="outline" size="sm" disabled={syncing} onClick={() => void syncNow(false)}>
+          !isMockMode && canManualSync ? (
+            <Button variant="outline" size="sm" disabled={syncing || cooldownSec > 0} onClick={() => void syncNow()}>
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-              {syncing ? "Sincronizando…" : "Sincronizar GitHub"}
+              {syncing ? "Sincronizando…" : cooldownSec > 0 ? `Aguarde ${cooldownSec}s` : "Sincronizar GitHub"}
             </Button>
           ) : undefined
         }

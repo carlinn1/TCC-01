@@ -73,6 +73,9 @@ func (s *Server) saveGitHubConfig(w http.ResponseWriter, projectID string, req g
 		AccessTokenEnc: tokEnc, WebhookSecretEnc: secEnc, SyncStatus: "PENDING",
 	}
 	s.store.mu.Unlock()
+	if s.autoSync != nil {
+		s.autoSync.ResetForConfigChange(projectID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project_id": projectID, "repo_owner": req.RepoOwner, "repo_name": req.RepoName,
 		"has_token": tokEnc != "", "has_webhook_secret": secEnc != "", "sync_status": "PENDING",
@@ -278,20 +281,56 @@ func (s *Server) syncCIRuns(ctx context.Context, ghParams githubsync.FetchParams
 
 func (s *Server) syncGitHubAll(ctx context.Context, sc syncProjectCtx) (githubSyncSummary, error) {
 	token, _ := s.sealer.Decrypt(sc.cfg.AccessTokenEnc)
+	repoKey := sc.cfg.RepoOwner + "/" + sc.cfg.RepoName
 	ghParams := githubsync.FetchParams{ProjectID: sc.projectID, Repo: githubsync.RepoRef{Owner: sc.cfg.RepoOwner, Name: sc.cfg.RepoName}, Token: token}
-	tasks, err := s.ghSyncer.FetchTasks(ctx, ghParams)
+	prevETag := ""
+	if s.autoSync != nil {
+		prevETag = s.autoSync.GetETag(sc.projectID, repoKey, "issues")
+	}
+	tasks, newETag, notModified, err := s.ghSyncer.FetchTasksWithETag(ctx, ghParams, prevETag)
 	if err != nil {
 		return githubSyncSummary{}, err
+	}
+	var sum githubSyncSummary
+	// Not-modified branch keeps previous fingerprint intact and loads PG16 tasks if available (GF-03).
+	if notModified {
+		var existingTasks []domain.Task
+		if s.pg != nil {
+			if rows, pgErr := s.pg.ListTasks(ctx, sc.projectID); pgErr == nil {
+				existingTasks = rows
+			}
+		}
+		if len(existingTasks) == 0 {
+			s.store.mu.RLock()
+			existingTasks = s.store.tasks[sc.projectID]
+			s.store.mu.RUnlock()
+		}
+		taskByKey := buildTaskKeyMap(existingTasks)
+		sum = githubSyncSummary{
+			SyncedTasks:   len(existingTasks),
+			SyncedPRs:     s.syncPRs(ctx, ghParams, taskByKey),
+			SyncedCommits: s.syncCommits(ctx, ghParams, taskByKey),
+			SyncedCIRuns:  s.syncCIRuns(ctx, ghParams),
+		}
+		if s.autoSync != nil {
+			s.autoSync.RecordSuccess(sc.projectID, false, s.autoSync.LastFingerprint(sc.projectID), map[string]string{"issues": newETag}, repoKey)
+		}
+		return sum, nil
 	}
 	if err := s.persistSyncedTasks(ctx, sc, tasks); err != nil {
 		return githubSyncSummary{}, err
 	}
 	taskByKey := buildTaskKeyMap(tasks)
-	sum := githubSyncSummary{
+	sum = githubSyncSummary{
 		SyncedTasks:   len(tasks),
 		SyncedPRs:     s.syncPRs(ctx, ghParams, taskByKey),
 		SyncedCommits: s.syncCommits(ctx, ghParams, taskByKey),
 		SyncedCIRuns:  s.syncCIRuns(ctx, ghParams),
+	}
+	if s.autoSync != nil {
+		fp := computeTasksFingerprint(tasks)
+		changed := fp != s.autoSync.LastFingerprint(sc.projectID)
+		s.autoSync.RecordSuccess(sc.projectID, changed, fp, map[string]string{"issues": newETag}, repoKey)
 	}
 	var rawCollabs []githubCollaboratorAPIItem
 	path := "/repos/" + sc.cfg.RepoOwner + "/" + sc.cfg.RepoName + "/collaborators?per_page=100"
@@ -310,8 +349,9 @@ func actorOrDefault(actorID string) string {
 
 func (s *Server) handleSyncGitHub(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
-	if !s.isProjectMember(r, projectID) {
-		writeErr(w, http.StatusForbidden, "not a member of this project")
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	if role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err != nil || role != auth.RoleManager {
+		writeErr(w, http.StatusForbidden, "only project MANAGER can trigger manual GitHub sync")
 		return
 	}
 	cfg, ok := s.projectGitHubConfig(r.Context(), projectID)
@@ -319,14 +359,42 @@ func (s *Server) handleSyncGitHub(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "github integration not configured for this project")
 		return
 	}
-	actorID := ""
-	if claims, ok := auth.ClaimsFromContext(r.Context()); ok {
-		actorID = claims.Sub
+	if s.autoSync != nil {
+		if waitSec := s.autoSync.CheckManualCooldown(projectID); waitSec > 0 {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":               "cooldown",
+				"message":             fmt.Sprintf("Aguarde %ds antes de sincronizar novamente.", waitSec),
+				"retry_after_seconds": waitSec,
+			})
+			return
+		}
+		if !s.autoSync.TryStart(projectID) {
+			writeJSON(w, http.StatusAccepted, map[string]any{
+				"sync_status": "SYNCING",
+				"message":     "Sincronização já em andamento.",
+			})
+			return
+		}
+		defer s.autoSync.Finish(projectID)
+		if !s.autoSync.AcquireSlot(r.Context()) {
+			writeJSON(w, http.StatusAccepted, map[string]any{
+				"sync_status": "SYNCING",
+				"message":     "Sincronização aguardando slot disponível.",
+			})
+			return
+		}
+		defer s.autoSync.ReleaseSlot()
 	}
-	summary, err := s.syncGitHubAll(r.Context(), syncProjectCtx{projectID: projectID, cfg: cfg, actorID: actorID})
+	summary, err := s.syncGitHubAll(r.Context(), syncProjectCtx{projectID: projectID, cfg: cfg, actorID: claims.Sub})
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "github sync failed")
+		if s.autoSync != nil {
+			s.autoSync.RecordError(projectID, err)
+		}
+		writeErr(w, http.StatusBadGateway, sanitizeSyncError(err))
 		return
+	}
+	if s.autoSync != nil {
+		s.autoSync.MarkManualCompleted(projectID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"synced_tasks": summary.SyncedTasks, "synced_prs": summary.SyncedPRs,

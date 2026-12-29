@@ -68,6 +68,7 @@ type Server struct {
 	verifier          *auth.Verifier
 	sealer            *crypto.Sealer
 	ghSyncer          *githubsync.Client
+	autoSync          *autoSyncScheduler
 	llmClient         llm.Client
 	llmCatalog        llm.Catalog
 	aiLimiter         *llm.RateLimiter
@@ -88,7 +89,8 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	sealer := resolveSealer()
 	s := &Server{
 		store: store, users: users, verifier: verifier, sealer: sealer,
-		ghSyncer: ghCli, llmClient: resolveLLMClient(), llmCatalog: llm.NewCatalog(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
+		ghSyncer: ghCli, autoSync: newAutoSyncScheduler(defaultAutoSyncConfig()),
+		llmClient: resolveLLMClient(), llmCatalog: llm.NewCatalog(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
 		oauth: OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
 		webhookDeliveries: newWebhookDeliveryTracker(),
 		mux:               http.NewServeMux(),
@@ -125,6 +127,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("DELETE /api/v1/projects/{projectID}/members/{userID}", anyRole(http.HandlerFunc(s.handleRemoveMember)))
 	s.mux.Handle("PUT /api/v1/projects/{projectID}/github", anyRole(http.HandlerFunc(s.handleConfigureGitHub)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/github/sync", anyRole(http.HandlerFunc(s.handleSyncGitHub)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/github/sync-status", anyRole(http.HandlerFunc(s.handleGetSyncStatus)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/github/collaborators", anyRole(http.HandlerFunc(s.handleListGitHubCollaborators)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/ai/models", anyRole(http.HandlerFunc(s.handleAIModels)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/ai/analyze", anyRole(http.HandlerFunc(s.handleAIAnalyze)))
@@ -283,6 +286,9 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "invalid pagination parameters", http.StatusBadRequest)
 		return
+	}
+	if s.isProjectMember(r, projectID) {
+		s.touchProjectSync(r, projectID)
 	}
 	var all []domain.Task
 	if s.pg != nil {

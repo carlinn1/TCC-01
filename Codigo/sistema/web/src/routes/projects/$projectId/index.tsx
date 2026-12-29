@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { AlertTriangle, ArrowRight, CheckCircle2, ChevronLeft, ChevronRight, CircleGauge, Github, Play, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { z } from "zod";
@@ -8,7 +8,7 @@ import { DistributionChart } from "@/components/distribution-chart";
 import { NewDependencyDialog, NewTaskDialog } from "@/components/project-dialogs";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { apiRequest, isMockMode } from "@/lib/api-client";
+import { ApiError, apiRequest, isMockMode } from "@/lib/api-client";
 import { useDemo } from "@/lib/demo-store";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -31,9 +31,17 @@ function DashboardPage() {
   const { projectId } = Route.useParams();
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
-  const { state, runSimulation, runningSimulationId, loadProjectDetails } = useDemo();
+  const { state, session, runSimulation, runningSimulationId, loadProjectDetails } = useDemo();
   const [syncingGitHub, setSyncingGitHub] = useState(false);
+  const [syncCooldownSec, setSyncCooldownSec] = useState(0);
   const project = state.projects.find((item) => item.id === projectId);
+  const canManualSync = (project?.userRole ?? session?.role) === "MANAGER";
+
+  useEffect(() => {
+    if (syncCooldownSec <= 0) return;
+    const t = window.setTimeout(() => setSyncCooldownSec((prev) => Math.max(0, prev - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [syncCooldownSec]);
   const tasks = state.tasks.filter((task) => task.projectId === projectId);
   const page = Math.max(1, search.page ?? 1);
   const limit = [5, 10, 20].includes(search.limit ?? 20) ? search.limit ?? 20 : 20;
@@ -50,14 +58,25 @@ function DashboardPage() {
   };
 
   const syncGitHubNow = async () => {
-    if (isMockMode || !project) return;
+    if (isMockMode || !project || !canManualSync || syncCooldownSec > 0) return;
     setSyncingGitHub(true);
     try {
-      await apiRequest(`/api/v1/projects/${project.id}/github/sync`, { method: "POST" });
-      await loadProjectDetails(project.id);
-      toast.success("Repositório GitHub sincronizado com sucesso.");
+      const res = await apiRequest<{ sync_status?: string; message?: string }>(`/api/v1/projects/${project.id}/github/sync`, { method: "POST" });
+      if (res.sync_status === "SYNCING") {
+        toast.info(res.message ?? "Sincronização já em andamento.");
+      } else {
+        await loadProjectDetails(project.id);
+        setSyncCooldownSec(10);
+        toast.success("Repositório GitHub sincronizado com sucesso.");
+      }
     } catch (error) {
-      showError(error);
+      if (error instanceof ApiError && error.status === 429) {
+        const wait = error.retryAfterSeconds ?? 10;
+        setSyncCooldownSec(wait);
+        toast.info(`Aguarde ${wait}s antes de sincronizar novamente.`);
+      } else {
+        showError(error);
+      }
     } finally {
       setSyncingGitHub(false);
     }
@@ -71,10 +90,10 @@ function DashboardPage() {
         description={`Meta contratual de ${formatNumber(project.targetDays)} dias úteis · ${project.description}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {!isMockMode && (
-              <Button variant="outline" onClick={syncGitHubNow} disabled={syncingGitHub}>
+            {!isMockMode && canManualSync && (
+              <Button variant="outline" onClick={syncGitHubNow} disabled={syncingGitHub || syncCooldownSec > 0}>
                 <Github className="h-4 w-4" />
-                {syncingGitHub ? "Sincronizando…" : "Sincronizar GitHub"}
+                {syncingGitHub ? "Sincronizando…" : syncCooldownSec > 0 ? `Aguarde ${syncCooldownSec}s` : "Sincronizar GitHub"}
               </Button>
             )}
             <Button onClick={simulate} disabled={running}>

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -121,26 +122,90 @@ type FetchParams struct {
 	Token     string
 }
 
+// HTTPError carries structured status and rate-limit metadata from GitHub REST responses.
+type HTTPError struct {
+	StatusCode         int
+	RateLimitRemaining int
+	RateLimitResetAt   time.Time
+	RetryAfter         time.Duration
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("github api status %d", e.StatusCode)
+}
+
+// IsRateLimit reports whether the error is a primary/secondary rate limit rather than auth/scope.
+func (e *HTTPError) IsRateLimit() bool {
+	if e.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	return e.StatusCode == http.StatusForbidden && (e.RateLimitRemaining == 0 || e.RetryAfter > 0)
+}
+
+func parseGitHubHTTPError(resp *http.Response) *HTTPError {
+	he := &HTTPError{StatusCode: resp.StatusCode, RateLimitRemaining: -1}
+	if rem := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")); rem != "" {
+		if v, err := strconv.Atoi(rem); err == nil {
+			he.RateLimitRemaining = v
+		}
+	}
+	if rst := strings.TrimSpace(resp.Header.Get("X-RateLimit-Reset")); rst != "" {
+		if sec, err := strconv.ParseInt(rst, 10, 64); err == nil && sec > 0 {
+			he.RateLimitResetAt = time.Unix(sec, 0).UTC()
+		}
+	}
+	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
+		if sec, err := strconv.Atoi(ra); err == nil && sec > 0 {
+			he.RetryAfter = time.Duration(sec) * time.Second
+		}
+	}
+	return he
+}
+
 // FetchTasks retrieves GitHub issues and maps them to sanitized domain.Task entries (zero PII).
 func (c *Client) FetchTasks(ctx context.Context, p FetchParams) ([]domain.Task, error) {
+	tasks, _, _, err := c.FetchTasksWithETag(ctx, p, "")
+	return tasks, err
+}
+
+// FetchTasksWithETag performs a conditional GET using If-None-Match (304 Not Modified saves rate limit).
+func (c *Client) FetchTasksWithETag(ctx context.Context, p FetchParams, etag string) ([]domain.Task, string, bool, error) {
 	if err := ValidateRepoRef(p.Repo); err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 	endpoint := fmt.Sprintf("%s/repos/%s/%s/issues?state=all&per_page=50", c.baseURL, p.Repo.Owner, p.Repo.Name)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "gdg-tcc2-syncer")
 	if strings.TrimSpace(p.Token) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(p.Token))
 	}
-	raw, err := c.doGet(req)
-	if err != nil {
-		return nil, err
+	if strings.TrimSpace(etag) != "" {
+		req.Header.Set("If-None-Match", strings.TrimSpace(etag))
 	}
-	return mapIssuesToTasks(p.ProjectID, raw)
+	resp, err := c.httpCli.Do(req)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, strings.TrimSpace(etag), true, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", false, parseGitHubHTTPError(resp)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxGitHubBodyBytes))
+	if err != nil {
+		return nil, "", false, err
+	}
+	tasks, err := mapIssuesToTasks(p.ProjectID, raw)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return tasks, strings.TrimSpace(resp.Header.Get("ETag")), false, nil
 }
 
 func (c *Client) doGet(req *http.Request) ([]byte, error) {
@@ -150,7 +215,7 @@ func (c *Client) doGet(req *http.Request) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("github api status %d", resp.StatusCode)
+		return nil, parseGitHubHTTPError(resp)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, MaxGitHubBodyBytes))
 }

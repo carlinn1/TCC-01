@@ -1,10 +1,12 @@
 export class ApiError extends Error {
   status: number;
+  retryAfterSeconds?: number | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, retryAfterSeconds?: number | undefined) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -43,8 +45,9 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     throw new ApiError(403, body?.message ?? "Esta ação exige o papel MANAGER.");
   }
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { message?: string; error?: string } | null;
-    throw new ApiError(response.status, body?.message ?? body?.error ?? "Não foi possível concluir a solicitação.");
+    const body = await response.json().catch(() => null) as { message?: string; error?: string; retry_after_seconds?: number } | null;
+    const retryAfter = typeof body?.retry_after_seconds === "number" ? body.retry_after_seconds : undefined;
+    throw new ApiError(response.status, body?.message ?? body?.error ?? "Não foi possível concluir a solicitação.", retryAfter);
   }
   return await response.json() as T;
 }
