@@ -14,7 +14,9 @@ func TestAIAnalyzeAntiIDORFailClosedAndRateLimit(t *testing.T) {
 
 	regA := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"A","email":"aia@unb.br","password":"password123"}`})
 	regB := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"B","email":"aib@unb.br","password":"password123"}`})
-	var sessA, sessB struct{ Token string `json:"token"` }
+	var sessA, sessB struct {
+		Token string `json:"token"`
+	}
 	_ = json.Unmarshal(regA.Body.Bytes(), &sessA)
 	_ = json.Unmarshal(regB.Body.Bytes(), &sessB)
 
@@ -25,15 +27,33 @@ func TestAIAnalyzeAntiIDORFailClosedAndRateLimit(t *testing.T) {
 		t.Fatalf("expected 403 for non-member, got %d", rec.Code)
 	}
 
-	// Member gets 200 ALLOWED_CAT1
+	if empty := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/ai/analyze", sessA.Token, `{"mode":"summary"}`}); empty.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected insufficient data, got %d", empty.Code)
+	}
+	task := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/tasks", sessA.Token, `{"id":"task-1","external_key":"#1","title_sanitized":"Implementar relatório","t_o":1,"t_m":2,"t_p":3,"status":"IN_REVIEW"}`})
+	if task.Code != http.StatusCreated {
+		t.Fatalf("could not create task: %d %s", task.Code, task.Body.String())
+	}
+	srv.llmClient = llm.StubClient{Response: `{"fact_ids":["em_revisao"]}`}
+	// Member gets a server-rendered fact selected by the model.
 	rec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/ai/analyze", sessA.Token, `{"mode":"summary"}`})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Malicious LLM output rejected fail-closed
+	if !strings.Contains(rec.Body.String(), "Em revisão: 1.") {
+		t.Fatalf("expected the selected status count, got %s", rec.Body.String())
+	}
+	srv.llmClient = llm.StubClient{Response: `{"action_type":"GENERATE_STATUS_SUMMARY","summary_text":"A equipe pressiona alto e cria oportunidades de gol."}`}
+	offTopic := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/ai/analyze", sessA.Token, `{"mode":"summary"}`})
+	if offTopic.Code != http.StatusOK || strings.Contains(offTopic.Body.String(), "oportunidades de gol") ||
+		!strings.Contains(offTopic.Body.String(), "seleção inválida") || !strings.Contains(offTopic.Body.String(), "Tarefas registradas: 1.") {
+		t.Fatalf("expected a verified fallback without off-topic content, got %d: %s", offTopic.Code, offTopic.Body.String())
+	}
+
+	// Malicious proposal output is still rejected fail-closed.
 	srv.llmClient = llm.StubClient{Response: `{"action_type":"DROP_ALL_TABLES"}`}
-	bad := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/ai/analyze", sessA.Token, `{"mode":"summary"}`})
+	bad := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p1/ai/analyze", sessA.Token, `{"mode":"draft_risk"}`})
 	var body map[string]any
 	_ = json.Unmarshal(bad.Body.Bytes(), &body)
 	if body["status"] != "REJECTED" || body["audit_event"] != "SECURITY_POLICY_VIOLATION" {

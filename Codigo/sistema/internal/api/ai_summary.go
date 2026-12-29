@@ -1,0 +1,109 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/carlinn1/tcc-sistema/internal/auth"
+	"github.com/carlinn1/tcc-sistema/internal/domain"
+	"github.com/carlinn1/tcc-sistema/internal/governance"
+	"github.com/carlinn1/tcc-sistema/internal/llm"
+)
+
+const summaryAction = "GENERATE_STATUS_SUMMARY"
+
+const summarySelectionPrompt = `Você está priorizando fatos sobre o andamento de um projeto de software.
+Escolha de 1 a 3 IDs distintos dos fatos fornecidos para o gestor ler primeiro.
+Responda exclusivamente com um objeto JSON como {"fact_ids":["concluidas","em_andamento"]} usando os IDs disponíveis. Não escreva interpretações nem texto livre.`
+
+type summaryFact struct {
+	ID   string `json:"id"`
+	Text string `json:"fato"`
+}
+
+func (s *Server) handleAITacticalSummary(w http.ResponseWriter, r *http.Request, client llm.Client) {
+	projectID := r.PathValue("projectID")
+	tasks, err := s.summaryTasks(r)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "Não foi possível consultar as tarefas do projeto.")
+		return
+	}
+	if len(tasks) == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "O projeto ainda não tem tarefas registradas para gerar um resumo verificado.")
+		return
+	}
+	facts := taskSummaryFacts(tasks)
+	input, _ := json.Marshal(facts)
+	raw, err := client.GenerateJSON(r.Context(), summarySelectionPrompt, string(input))
+	if err != nil {
+		writeAIProviderError(w, err)
+		return
+	}
+	selected, valid := selectSummaryFacts(raw, facts)
+	var notice string
+	if !valid {
+		selected = []string{facts[0].Text, facts[1].Text}
+		notice = "O modelo devolveu uma seleção inválida. O servidor usou os fatos padrão do projeto."
+	}
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	s.appendAuditEvent(projectID, claims.Sub, "AI_SUMMARY_GENERATED", `{"mode":"summary","category":1}`)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":                    governance.DecisionAllowed,
+		"category":                  1,
+		"audit_event":               summaryAction,
+		"action_type":               summaryAction,
+		"mutates_baseline_directly": false,
+		"numeric_verified":          true,
+		"summary_text":              fmt.Sprintf("Tarefas registradas: %d. %s", len(tasks), strings.Join(selected, " ")),
+		"notice":                    notice,
+	})
+}
+
+func (s *Server) summaryTasks(r *http.Request) ([]domain.Task, error) {
+	projectID := r.PathValue("projectID")
+	if s.pg != nil {
+		return s.pg.ListTasks(r.Context(), projectID)
+	}
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	return append([]domain.Task(nil), s.store.tasks[projectID]...), nil
+}
+
+func taskSummaryFacts(tasks []domain.Task) []summaryFact {
+	counts := make(map[domain.TaskStatus]int)
+	for _, task := range tasks {
+		counts[task.Status]++
+	}
+	return []summaryFact{
+		{ID: "concluidas", Text: fmt.Sprintf("Concluídas: %d.", counts[domain.StatusDone])},
+		{ID: "em_andamento", Text: fmt.Sprintf("Em andamento: %d.", counts[domain.StatusInProgress])},
+		{ID: "em_revisao", Text: fmt.Sprintf("Em revisão: %d.", counts[domain.StatusInReview])},
+		{ID: "a_iniciar", Text: fmt.Sprintf("A iniciar: %d.", counts[domain.StatusTodo])},
+		{ID: "canceladas", Text: fmt.Sprintf("Canceladas: %d.", counts[domain.StatusCancelled])},
+	}
+}
+
+func selectSummaryFacts(raw string, facts []summaryFact) ([]string, bool) {
+	var selection struct {
+		IDs []string `json:"fact_ids"`
+	}
+	if err := json.Unmarshal([]byte(raw), &selection); err != nil || len(selection.IDs) == 0 || len(selection.IDs) > 3 {
+		return nil, false
+	}
+	available := make(map[string]string, len(facts))
+	for _, fact := range facts {
+		available[fact.ID] = fact.Text
+	}
+	result := make([]string, 0, len(selection.IDs))
+	for _, id := range selection.IDs {
+		text, ok := available[id]
+		if !ok {
+			return nil, false
+		}
+		result = append(result, text)
+		delete(available, id)
+	}
+	return result, true
+}

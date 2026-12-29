@@ -46,6 +46,10 @@ func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid ai analyze payload")
 		return
 	}
+	if req.Mode != "summary" && req.Mode != "draft_risk" && req.Mode != "what_if" {
+		writeErr(w, http.StatusBadRequest, "invalid ai analysis mode")
+		return
+	}
 	client := s.llmClient
 	if req.Provider != "" || req.Model != "" {
 		var err error
@@ -61,6 +65,10 @@ func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.aiLimiter.Allow(projectID) {
 		writeErr(w, http.StatusTooManyRequests, "AI rate limit exceeded (max 6 calls/min per project)")
+		return
+	}
+	if req.Mode == "summary" {
+		s.handleAITacticalSummary(w, r, client)
 		return
 	}
 	prompt := s.buildSanitizedAllowlistPrompt(projectID, req.Mode)
@@ -109,8 +117,6 @@ func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 			s.store.draftRisks[projectID] = append(s.store.draftRisks[projectID], draft)
 			s.store.mu.Unlock()
 			s.appendAuditEvent(projectID, claims.Sub, "AI_DRAFT_RISK_QUEUED", `{"mode":"draft_risk"}`)
-		} else {
-			s.appendAuditEvent(projectID, claims.Sub, "AI_SUMMARY_GENERATED", `{"mode":"summary","category":1}`)
 		}
 	}
 

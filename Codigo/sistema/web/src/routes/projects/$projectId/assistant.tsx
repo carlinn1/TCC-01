@@ -26,6 +26,7 @@ interface AIAnalyzeResponse {
   summary_text: string;
   action_type: string;
   reason?: string;
+  notice?: string;
 }
 
 interface AIModelCatalog {
@@ -155,7 +156,7 @@ function AssistantPage() {
           <div>
             <div className="font-mono text-[10px] text-primary">CATEGORIA 1 · AUTÔNOMA</div>
             <h3 className="mt-1 text-sm font-semibold">Resumo Tático Verificado</h3>
-            <p className="mt-2 text-xs leading-5 text-muted-foreground">Sintetiza desvios de prazo e criticidade com conferência determinística dos números citados (±0,05 / ±0,01).</p>
+            <p className="mt-2 text-xs leading-5 text-muted-foreground">Resume o andamento com contagens verificadas das tarefas registradas no projeto.</p>
           </div>
           <Button className="mt-4 w-full" onClick={() => void triggerAI("summary")} disabled={actionsDisabled}>
             <Sparkles className="h-4 w-4" />{loadingMode === "summary" ? "Analisando…" : "Gerar Resumo Tático"}
@@ -196,6 +197,7 @@ function AssistantPage() {
           </div>
           {/* RNF04: renderização estritamente em texto puro, zero HTML/Markdown ativo */}
           <p className="mt-4 whitespace-pre-wrap font-mono text-xs leading-6 text-foreground">{result.summary_text || result.reason}</p>
+          {result.notice && <p role="status" className="mt-2 text-xs text-muted-foreground">{result.notice}</p>}
           {result.category === 2 && (
             <div className="mt-4">
               <Button size="sm" asChild>
