@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { Activity, ExternalLink, GitCommit, GitPullRequest, PlayCircle, RefreshCw, Search, Tag } from "lucide-react";
+import { Activity, ExternalLink, Eye, GitCommit, GitPullRequest, PlayCircle, RefreshCw, Search, Tag } from "lucide-react";
 import { toast } from "sonner";
+import { ActivityDetailDialog, type ActivityDetailTarget } from "@/components/activity-detail-dialog";
 import { EmptyState, PageHeader } from "@/components/common";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,17 @@ function ActivityPage() {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(!isMockMode);
   const [syncing, setSyncing] = useState(false);
+  const [activeTarget, setActiveTarget] = useState<ActivityDetailTarget | null>(null);
+
+  const extractRef = (item: ActivityItem): string => {
+    if (item.type === "ISSUE") {
+      const m = item.title.match(/^#(\d+)/);
+      return m?.[1] ?? "";
+    }
+    if (item.type === "PR") return item.id.replace(/^pr-/, "");
+    if (item.type === "COMMIT") return item.id.replace(/^commit-/, "");
+    return item.id.replace(/^ci-/, "").split("-")[0] ?? "";
+  };
 
   // GF-02: keep active filters in a ref so background polling never resets them (stale closure fix).
   const filtersRef = useRef({ typeFilter: "ALL", query: "" });
@@ -152,16 +164,30 @@ function ActivityPage() {
                     <span>{new Date(item.observed_at).toLocaleString("pt-BR")}</span>
                   </div>
                 </div>
-                {item.html_url && (
-                  <a href={item.html_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground">
-                    GitHub <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {extractRef(item) && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 gap-1 px-2 text-[11px]"
+                      onClick={() => setActiveTarget({ type: item.type, ref: extractRef(item), title: item.title })}
+                    >
+                      <Eye className="h-3 w-3" /> Ler
+                    </Button>
+                  )}
+                  {item.html_url && (
+                    <a href={item.html_url} target="_blank" rel="noreferrer" className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] text-muted-foreground hover:text-foreground">
+                      GitHub <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
               </div>
             ))}
           </div>
         )}
       </Card>
+      <ActivityDetailDialog projectId={projectId} target={activeTarget} onClose={() => setActiveTarget(null)} />
     </>
   );
 }

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { ExternalLink, GitCommit, GitPullRequest, Link2 } from "lucide-react";
+import { ExternalLink, Eye, GitCommit, GitPullRequest, Link2 } from "lucide-react";
 import { toast } from "sonner";
+import { ActivityDetailDialog, type ActivityDetailTarget } from "@/components/activity-detail-dialog";
 import { EmptyState, PageHeader } from "@/components/common";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ function UnlinkedPage() {
   const [commits, setCommits] = useState<UnlinkedCommit[]>([]);
   const [selectedTask, setSelectedTask] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(!isMockMode);
+  const [activeTarget, setActiveTarget] = useState<ActivityDetailTarget | null>(null);
 
   const load = useCallback(async () => {
     if (isMockMode) return;
@@ -103,6 +105,7 @@ function UnlinkedPage() {
                           <Button size="sm" onClick={() => void linkItem("pr", String(pr.number))}>Vincular</Button>
                         </div>
                       )}
+                      <Button type="button" variant="ghost" size="icon-sm" aria-label="Ler conteúdo" title="Ler dentro do Tática" onClick={() => setActiveTarget({ type: "PR", ref: String(pr.number), title: `PR #${pr.number} ${pr.title}` })}><Eye className="h-3.5 w-3.5" /></Button>
                       {pr.html_url && <a href={pr.html_url} target="_blank" rel="noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a>}
                     </div>
                   );
@@ -136,6 +139,7 @@ function UnlinkedPage() {
                           <Button size="sm" onClick={() => void linkItem("commit", cm.sha)}>Vincular</Button>
                         </div>
                       )}
+                      <Button type="button" variant="ghost" size="icon-sm" aria-label="Ler commit" title="Ler dentro do Tática" onClick={() => setActiveTarget({ type: "COMMIT", ref: cm.sha, title: cm.message_sanitized })}><Eye className="h-3.5 w-3.5" /></Button>
                       {cm.html_url && <a href={cm.html_url} target="_blank" rel="noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a>}
                     </div>
                   );
@@ -145,6 +149,7 @@ function UnlinkedPage() {
           )}
         </div>
       )}
+      <ActivityDetailDialog projectId={projectId} target={activeTarget} onClose={() => setActiveTarget(null)} />
     </>
   );
 }
