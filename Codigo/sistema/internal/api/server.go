@@ -26,27 +26,37 @@ const (
 
 // Store is an in-memory/repository contract for Core PM Service CRUD (RF01, RF02).
 type Store struct {
-	mu         sync.RWMutex
-	projects   map[string]domain.Project
-	tasks      map[string][]domain.Task
-	deps       map[string][]domain.Dependency
-	github     map[string]storedGitHubIntegration
+	mu            sync.RWMutex
+	projects      map[string]domain.Project
+	tasks         map[string][]domain.Task
+	deps          map[string][]domain.Dependency
+	github        map[string]storedGitHubIntegration
 	proposals     map[string][]AIProposalRecord
 	draftRisks    map[string][]DraftRiskRecord
 	auditLogs     map[string][]audit.LogEntry
 	notifications []ProjectNotification
+	pullRequests  map[string][]StoredPullRequest
+	commits       map[string][]StoredCommit
+	ciRuns        map[string][]githubsync.CIRunRecord
+	simHistory    map[string][]SimulationHistoryEntry
+	syncCursors   map[string]githubsync.RateLimitInfo
 }
 
 // NewStore initializes a thread-safe store.
 func NewStore() *Store {
 	return &Store{
-		projects:   make(map[string]domain.Project),
-		tasks:      make(map[string][]domain.Task),
-		deps:       make(map[string][]domain.Dependency),
-		github:     make(map[string]storedGitHubIntegration),
-		proposals:  make(map[string][]AIProposalRecord),
-		draftRisks: make(map[string][]DraftRiskRecord),
-		auditLogs:  make(map[string][]audit.LogEntry),
+		projects:     make(map[string]domain.Project),
+		tasks:        make(map[string][]domain.Task),
+		deps:         make(map[string][]domain.Dependency),
+		github:       make(map[string]storedGitHubIntegration),
+		proposals:    make(map[string][]AIProposalRecord),
+		draftRisks:   make(map[string][]DraftRiskRecord),
+		auditLogs:    make(map[string][]audit.LogEntry),
+		pullRequests: make(map[string][]StoredPullRequest),
+		commits:      make(map[string][]StoredCommit),
+		ciRuns:       make(map[string][]githubsync.CIRunRecord),
+		simHistory:   make(map[string][]SimulationHistoryEntry),
+		syncCursors:  make(map[string]githubsync.RateLimitInfo),
 	}
 }
 
@@ -103,12 +113,14 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("GET /api/v1/projects", anyRole(http.HandlerFunc(s.handleListProjects)))
 	s.mux.Handle("POST /api/v1/projects", anyRole(http.HandlerFunc(s.handleCreateProject)))
 	s.mux.Handle("DELETE /api/v1/projects/{projectID}", anyRole(http.HandlerFunc(s.handleDeleteProject)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/leave", anyRole(http.HandlerFunc(s.handleLeaveProject)))
 	s.mux.Handle("GET /api/v1/notifications", anyRole(http.HandlerFunc(s.handleListNotifications)))
 	s.mux.Handle("POST /api/v1/notifications/{notificationID}/respond", anyRole(http.HandlerFunc(s.handleRespondNotification)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/invites", anyRole(http.HandlerFunc(s.handleListProjectInvites)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/invites", anyRole(http.HandlerFunc(s.handleSendProjectInvite)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/members", anyRole(http.HandlerFunc(s.handleListMembers)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/members", anyRole(http.HandlerFunc(s.handleInviteMember)))
+	s.mux.Handle("DELETE /api/v1/projects/{projectID}/members/{userID}", anyRole(http.HandlerFunc(s.handleRemoveMember)))
 	s.mux.Handle("PUT /api/v1/projects/{projectID}/github", anyRole(http.HandlerFunc(s.handleConfigureGitHub)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/github/sync", anyRole(http.HandlerFunc(s.handleSyncGitHub)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/github/collaborators", anyRole(http.HandlerFunc(s.handleListGitHubCollaborators)))
@@ -123,7 +135,19 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("GET /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleListDependencies)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleAddDependency)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/simulations", anyRole(http.HandlerFunc(s.handleRunSimulation)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/simulations/history", anyRole(http.HandlerFunc(s.handleSimulationHistory)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/events", anyRole(http.HandlerFunc(s.handleListProjectEvents)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/activity", anyRole(http.HandlerFunc(s.handleListActivity)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/pull-requests", anyRole(http.HandlerFunc(s.handleListPullRequests)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/commits", anyRole(http.HandlerFunc(s.handleListCommits)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/ci-runs", anyRole(http.HandlerFunc(s.handleListCIRuns)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/unlinked", anyRole(http.HandlerFunc(s.handleListUnlinked)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/unlinked/link", anyRole(http.HandlerFunc(s.handleLinkUnlinked)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/tasks/{taskID}", anyRole(http.HandlerFunc(s.handleGetTaskDetail)))
+	s.mux.Handle("PATCH /api/v1/projects/{projectID}/tasks/{taskID}/estimate", anyRole(http.HandlerFunc(s.handleUpdateTaskEstimate)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/tasks/bootstrap-from-github", anyRole(http.HandlerFunc(s.handleBootstrapTasksFromGitHub)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/milestones", anyRole(http.HandlerFunc(s.handleListMilestones)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/bottlenecks", anyRole(http.HandlerFunc(s.handleListBottlenecks)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/audit-logs", anyRole(http.HandlerFunc(s.handleListAuditLogs)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/audit-anchors", anyRole(http.HandlerFunc(s.handleListAuditAnchors)))
 	return s
@@ -335,6 +359,25 @@ func (s *Server) handleRunSimulation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "project not found", http.StatusNotFound)
 		return
 	}
+	allowPartial := r.URL.Query().Get("allow_partial") == "true"
+	if r.Body != nil && r.ContentLength > 0 {
+		var body struct {
+			AllowPartial bool `json:"allow_partial"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)).Decode(&body); err == nil && body.AllowPartial {
+			allowPartial = true
+		}
+	}
+	unestimated := simulation.CountUnestimatedActive(tasks)
+	if unestimated > 0 && !allowPartial {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":                  "existem tarefas ativas sem estimativa PERT",
+			"incomplete_forecast":    true,
+			"unestimated_task_count": unestimated,
+			"is_partial":             false,
+		})
+		return
+	}
 	res, err := simulation.Run(simulation.Config{
 		ProjectID: projectID, Tasks: tasks, Deps: deps, Lambda: proj.Lambda, Seed: 42, Iterations: 2000, Workers: 4,
 	})
@@ -342,12 +385,19 @@ func (s *Server) handleRunSimulation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	isPartial := unestimated > 0
+	if !isPartial {
+		s.recordSimulationHistory(projectID, proj, res)
+	}
 	alerts := simulation.EvaluateAlerts(res, simulation.AlertPolicy{TargetDays: proj.TargetDays, CritThreshold: 0.70})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"t_cpm": res.TCPM, "mean_f": res.MeanF, "mcse_mean": res.MCSEMean,
 		"p50": res.P50, "p85": res.P85, "p95": res.P95,
 		"crit_indices": res.CritIndices, "distribution": computeHistogramBins(res.Samples, 12),
-		"is_stale": false, "alerts": alerts,
+		"is_stale": false, "is_partial": isPartial,
+		"incomplete_forecast":    unestimated > 0,
+		"unestimated_task_count": unestimated,
+		"alerts":                 alerts,
 	})
 }
 

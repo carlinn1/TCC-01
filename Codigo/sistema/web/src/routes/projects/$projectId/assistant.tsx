@@ -31,6 +31,7 @@ interface AIAnalyzeResponse {
 
 interface AIModelCatalog {
   default_label: string;
+  mode?: "live" | "stub";
   providers: {
     id: string;
     label: string;
@@ -110,6 +111,14 @@ function AssistantPage() {
         title="Assistente IA Governada"
         description="Escolha o modelo para gerar resumos, sugerir riscos ou propor replanejamentos sujeitos à aprovação humana."
       />
+      {!isMockMode && catalog?.mode === "stub" && providerId === "" && (
+        <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-warning/35 bg-warning-soft p-3.5 text-xs text-warning" role="status">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <strong>Modo simulado (stub):</strong> nenhuma chave de provedor real está configurada como padrão no servidor. Selecione um provedor configurado abaixo ou adicione uma chave de API no ambiente.
+          </div>
+        </div>
+      )}
       <fieldset disabled={loadingMode !== null} className="mb-6 rounded-xl border bg-card px-4 pb-4">
         <legend className="px-1 text-sm font-semibold">Modelo de análise</legend>
         <div className="grid gap-3 sm:grid-cols-2">

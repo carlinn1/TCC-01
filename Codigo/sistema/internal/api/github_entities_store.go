@@ -1,0 +1,140 @@
+package api
+
+import (
+	"context"
+	"time"
+
+	"github.com/carlinn1/tcc-sistema/internal/domain"
+	"github.com/carlinn1/tcc-sistema/internal/githubsync"
+	"github.com/carlinn1/tcc-sistema/internal/simulation"
+	"github.com/carlinn1/tcc-sistema/internal/storage"
+)
+
+type githubEntitiesPersister interface {
+	UpsertGitHubPullRequest(ctx context.Context, pr storage.GitHubPRRecord) error
+	ListGitHubPullRequests(ctx context.Context, projectID string) ([]storage.GitHubPRRecord, error)
+	UpsertGitHubCommit(ctx context.Context, cm storage.GitHubCommitRecord) error
+	ListGitHubCommits(ctx context.Context, projectID string) ([]storage.GitHubCommitRecord, error)
+	UpsertCIRun(ctx context.Context, run storage.CIRunStorageRecord) error
+	ListCIRuns(ctx context.Context, projectID string) ([]storage.CIRunStorageRecord, error)
+}
+
+// StoredPullRequest holds a PR with its optional task link (isolated authorship).
+type StoredPullRequest struct {
+	githubsync.PullRequestRecord
+	TaskID string `json:"task_id,omitempty"`
+}
+
+// StoredCommit holds a sanitized commit with its optional task link.
+type StoredCommit struct {
+	githubsync.CommitRecord
+	TaskID string `json:"task_id,omitempty"`
+}
+
+// SimulationHistoryEntry powers the Previsto x Real chart (non-partial BASELINE runs only).
+type SimulationHistoryEntry struct {
+	ID         string    `json:"id"`
+	ProjectID  string    `json:"project_id"`
+	TargetDays float64   `json:"target_days"`
+	TCPM       float64   `json:"t_cpm"`
+	P50        float64   `json:"p50"`
+	P85        float64   `json:"p85"`
+	P95        float64   `json:"p95"`
+	IsPartial  bool      `json:"is_partial"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// ActivityItem is a unified entry for the project timeline screen.
+type ActivityItem struct {
+	ID         string    `json:"id"`
+	Type       string    `json:"type"`
+	Title      string    `json:"title"`
+	ActorLogin string    `json:"actor_login"`
+	TaskID     string    `json:"task_id,omitempty"`
+	State      string    `json:"state,omitempty"`
+	HTMLURL    string    `json:"html_url,omitempty"`
+	ObservedAt time.Time `json:"observed_at"`
+}
+
+func mapPGPRs(rows []storage.GitHubPRRecord) []StoredPullRequest {
+	out := make([]StoredPullRequest, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, StoredPullRequest{
+			PullRequestRecord: githubsync.PullRequestRecord{
+				Number: r.Number, Title: r.Title, State: r.State,
+				AuthorLogin: r.AuthorLogin, Reviewers: r.Reviewers,
+				MergedByLogin: r.MergedByLogin, LinkedIssueNumber: r.LinkedIssueNumber,
+				HTMLURL: r.HTMLURL, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, MergedAt: r.MergedAt,
+			},
+			TaskID: r.TaskID,
+		})
+	}
+	return out
+}
+
+func mapPGCommits(rows []storage.GitHubCommitRecord) []StoredCommit {
+	out := make([]StoredCommit, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, StoredCommit{
+			CommitRecord: githubsync.CommitRecord{
+				SHA: r.SHA, AuthorLogin: r.AuthorLogin, MessageSanitized: r.MessageSanitized,
+				Branch: r.Branch, CommittedAt: r.CommittedAt, HTMLURL: r.HTMLURL,
+			},
+			TaskID: r.TaskID,
+		})
+	}
+	return out
+}
+
+func mapPGCIRuns(rows []storage.CIRunStorageRecord) []githubsync.CIRunRecord {
+	out := make([]githubsync.CIRunRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, githubsync.CIRunRecord{
+			RunID: r.RunID, PRNumber: r.PRNumber, WorkflowName: r.WorkflowName,
+			Conclusion: r.Conclusion, Attempt: r.Attempt, HTMLURL: r.HTMLURL,
+			StartedAt: r.StartedAt, CompletedAt: r.CompletedAt,
+		})
+	}
+	return out
+}
+
+func (s *Server) loadProjectGitHubEntities(ctx context.Context, projectID string) ([]StoredPullRequest, []StoredCommit, []githubsync.CIRunRecord) {
+	if ep, ok := s.pg.(githubEntitiesPersister); ok {
+		prRows, prErr := ep.ListGitHubPullRequests(ctx, projectID)
+		cmRows, cmErr := ep.ListGitHubCommits(ctx, projectID)
+		ciRows, ciErr := ep.ListCIRuns(ctx, projectID)
+		if prErr == nil && cmErr == nil && ciErr == nil && (len(prRows) > 0 || len(cmRows) > 0 || len(ciRows) > 0) {
+			return mapPGPRs(prRows), mapPGCommits(cmRows), mapPGCIRuns(ciRows)
+		}
+	}
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	return append([]StoredPullRequest(nil), s.store.pullRequests[projectID]...),
+		append([]StoredCommit(nil), s.store.commits[projectID]...),
+		append([]githubsync.CIRunRecord(nil), s.store.ciRuns[projectID]...)
+}
+
+func (s *Server) recordSimulationHistory(projectID string, proj domain.Project, res simulation.Result) {
+	entry := SimulationHistoryEntry{
+		ID: newUUIDv4(), ProjectID: projectID, TargetDays: proj.TargetDays,
+		TCPM: res.TCPM, P50: res.P50, P85: res.P85, P95: res.P95,
+		IsPartial: false, CreatedAt: time.Now().UTC(),
+	}
+	s.store.mu.Lock()
+	s.store.simHistory[projectID] = append(s.store.simHistory[projectID], entry)
+	s.store.mu.Unlock()
+}
+
+func nonNilSlice[T any](in []T) []T {
+	if in == nil {
+		return []T{}
+	}
+	return in
+}
+
+func timeOrNow(t *time.Time) time.Time {
+	if t != nil {
+		return *t
+	}
+	return time.Now().UTC()
+}

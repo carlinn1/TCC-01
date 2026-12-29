@@ -84,3 +84,16 @@ func TestClassifierQuotasDriftWarningAndNumericVerifier(t *testing.T) {
 		t.Fatal("hallucinated metric must be rejected")
 	}
 }
+
+func TestSanitizeCommitMessageStripsTrailersAndEmails(t *testing.T) {
+	raw := "feat(sync): add cursor pagination\n\nContact dev@example.com for details.\nCo-authored-by: Paulo <paulo@users.noreply.github.com>\nSigned-off-by: Carlos <carlos@corp.br>\nReviewed-by: Maria <maria@corp.br>\nAcked-by: Joao <joao@corp.br>"
+	out := SanitizeCommitMessage(raw, 280)
+	for _, forbidden := range []string{"dev@example.com", "paulo@users.noreply.github.com", "Co-authored-by", "Signed-off-by", "Reviewed-by", "Acked-by", "carlos@corp.br", "maria@corp.br", "joao@corp.br"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("commit sanitizer leaked %q in %q", forbidden, out)
+		}
+	}
+	if !strings.Contains(out, "feat(sync): add cursor pagination") {
+		t.Fatalf("expected commit subject preserved, got %q", out)
+	}
+}

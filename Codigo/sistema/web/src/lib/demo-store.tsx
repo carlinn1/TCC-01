@@ -152,6 +152,7 @@ interface DemoContextValue {
   applyGitHubConnectedUser: (user: { name: string; avatar_data_url?: string; github_username?: string; github_connected?: boolean }) => void;
   refreshProjects: () => Promise<void>;
   deleteProject: (projectId: string) => Promise<void>;
+  leaveProject: (projectId: string) => Promise<void>;
   loadProjectDetails: (projectId: string) => Promise<void>;
   updateProfile: (input: { name: string; githubUsername?: string | undefined; avatarDataUrl?: string | undefined; currentPassword?: string | undefined; newPassword?: string | undefined }) => Promise<void>;
   logout: () => void;
@@ -385,6 +386,21 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     deleteProject: async (projectId) => {
       if (!isMockMode && session?.token) {
         await apiRequest(`/api/v1/projects/${projectId}`, { method: "DELETE" });
+      }
+      setState((current) => ({
+        ...current,
+        projects: current.projects.filter((p) => p.id !== projectId),
+        tasks: current.tasks.filter((t) => t.projectId !== projectId),
+        dependencies: current.dependencies.filter((d) => d.projectId !== projectId),
+        proposals: current.proposals.filter((p) => p.projectId !== projectId),
+        draftRisks: current.draftRisks.filter((d) => d.projectId !== projectId),
+        events: current.events.filter((e) => e.projectId !== projectId),
+        auditLogs: current.auditLogs.filter((l) => l.projectId !== projectId),
+      }));
+    },
+    leaveProject: async (projectId) => {
+      if (!isMockMode && session?.token) {
+        await apiRequest(`/api/v1/projects/${projectId}/leave`, { method: "POST" });
       }
       setState((current) => ({
         ...current,

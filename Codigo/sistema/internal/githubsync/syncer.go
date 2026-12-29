@@ -94,6 +94,24 @@ type ghIssueDTO struct {
 	State       string `json:"state"`
 	StateReason string `json:"state_reason"`
 	Body        string `json:"body"`
+	HTMLURL     string `json:"html_url"`
+	CreatedAt   *time.Time `json:"created_at"`
+	ClosedAt    *time.Time `json:"closed_at"`
+	PullRequest *struct {
+		URL string `json:"url"`
+	} `json:"pull_request"`
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Milestone *struct {
+		Title string `json:"title"`
+	} `json:"milestone"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	Assignees []struct {
+		Login string `json:"login"`
+	} `json:"assignees"`
 }
 
 // FetchParams groups arguments for FetchTasks (<= 3 params R15).
@@ -152,7 +170,27 @@ func mapIssuesToTasks(projectID string, raw []byte) ([]domain.Task, error) {
 	}
 	out := make([]domain.Task, 0, len(issues))
 	for _, iss := range issues {
+		// GitHub /issues endpoint returns PRs as well; always filter them out.
+		if iss.PullRequest != nil {
+			continue
+		}
 		status, prog := deriveStatusAndProgress(iss)
+		labels := make([]string, 0, len(iss.Labels))
+		for _, lb := range iss.Labels {
+			if lb.Name != "" {
+				labels = append(labels, lb.Name)
+			}
+		}
+		assignees := make([]string, 0, len(iss.Assignees))
+		for _, a := range iss.Assignees {
+			if a.Login != "" {
+				assignees = append(assignees, a.Login)
+			}
+		}
+		milestone := ""
+		if iss.Milestone != nil {
+			milestone = iss.Milestone.Title
+		}
 		out = append(out, domain.Task{
 			ID:             deterministicTaskUUID(projectID, iss.Number),
 			ProjectID:      projectID,
@@ -163,6 +201,14 @@ func mapIssuesToTasks(projectID string, raw []byte) ([]domain.Task, error) {
 			TP:             4.0,
 			ProgressC:      prog,
 			Status:         status,
+			NeedsEstimate:  true,
+			Labels:         labels,
+			Milestone:      milestone,
+			OpenedByLogin:  iss.User.Login,
+			Assignees:      assignees,
+			GitHubURL:      iss.HTMLURL,
+			OpenedAt:       iss.CreatedAt,
+			ClosedAt:       iss.ClosedAt,
 		})
 	}
 	return out, nil

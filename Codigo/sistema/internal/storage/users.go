@@ -110,6 +110,8 @@ INSERT INTO project_members (project_id, user_id, role, invited_by)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role`
 
+	sqlDeleteProjectMember = `DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`
+
 	sqlSelectMemberRole = `SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2`
 
 	sqlListProjectMembers = `
@@ -194,6 +196,12 @@ func (r *PostgresRepository) UpsertProjectMember(ctx context.Context, m ProjectM
 		inviter = nil
 	}
 	_, err := r.db.ExecContext(ctx, sqlUpsertProjectMember, m.ProjectID, m.UserID, string(m.Role), inviter)
+	return err
+}
+
+// RemoveProjectMember removes a user's membership only in Tática (never alters GitHub).
+func (r *PostgresRepository) RemoveProjectMember(ctx context.Context, projectID, userID string) error {
+	_, err := r.db.ExecContext(ctx, sqlDeleteProjectMember, projectID, userID)
 	return err
 }
 

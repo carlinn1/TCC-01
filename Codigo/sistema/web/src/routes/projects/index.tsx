@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FolderKanban, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FolderKanban, LogOut, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader, PermissionHint, ProposalStatusBadge, showError } from "@/components/common";
@@ -23,8 +23,8 @@ export const Route = createFileRoute("/projects/")({
 });
 
 function ProjectsPage() {
-  const { state, session, deleteProject } = useDemo();
-  const [projectToDelete, setProjectToDelete] = useState<{ id: string; name: string } | null>(null);
+  const { state, session, deleteProject, leaveProject } = useDemo();
+  const [projectToDelete, setProjectToDelete] = useState<{ id: string; name: string; action: "delete" | "leave" } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const pending = state.proposals.filter((proposal) => proposal.status === "PENDING_APPROVAL").length;
   const onTarget = state.projects.filter((project) => project.scenario && project.scenario.p85 <= project.targetDays).length;
@@ -33,8 +33,13 @@ function ProjectsPage() {
     if (!projectToDelete) return;
     setDeleting(true);
     try {
-      await deleteProject(projectToDelete.id);
-      toast.success(`Projeto "${projectToDelete.name}" excluído do workspace.`);
+      if (projectToDelete.action === "leave") {
+        await leaveProject(projectToDelete.id);
+        toast.success(`Você saiu do projeto "${projectToDelete.name}" apenas no Tática.`);
+      } else {
+        await deleteProject(projectToDelete.id);
+        toast.success(`Projeto "${projectToDelete.name}" excluído do Tática.`);
+      }
       setProjectToDelete(null);
     } catch (error) {
       showError(error);
@@ -73,6 +78,13 @@ function ProjectsPage() {
           const exceeds = scenario ? scenario.p85 > project.targetDays : false;
           const projectPending = state.proposals.filter((proposal) => proposal.projectId === project.id && proposal.status === "PENDING_APPROVAL").length;
           const isProjectManager = (project.userRole ?? session?.role) === "MANAGER";
+          const dotColor = !scenario ? "bg-muted-foreground" : (exceeds ? "bg-destructive" : "bg-success");
+          const statusTone = !scenario ? "bg-card text-muted-foreground" : "border-success/20 bg-success-soft text-success";
+          const statusBadgeClass = scenario && exceeds ? "border-destructive/20 bg-danger-soft text-destructive" : statusTone;
+          const statusText = !scenario ? "Pendente" : "Dentro da meta";
+          const statusLabel = scenario && exceeds ? "Acima da meta" : statusText;
+          const pendingPlural = projectPending > 1 ? "s" : "";
+          const pendingLabel = `${projectPending} pendente${pendingPlural}`;
           return (
             <div key={project.id} className="group relative rounded-xl border bg-card p-5 shadow-xs transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md">
               <Link to="/projects/$projectId" params={{ projectId: project.id }} className="block">
@@ -81,22 +93,35 @@ function ProjectsPage() {
                 <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary" />
               </div>
               <div className="my-5 grid grid-cols-[1fr_auto] items-end gap-4 rounded-lg bg-secondary/45 p-4">
-                <div><div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">Margem tática P85<span className={cn("h-2 w-2 rounded-full", !scenario ? "bg-muted-foreground" : exceeds ? "bg-destructive" : "bg-success")} /></div><div className="mt-2 font-mono text-3xl font-semibold tracking-[-0.06em]">{scenario ? formatNumber(scenario.p85) : "—"}<span className="ml-1 text-xs font-normal tracking-normal text-muted-foreground">d.u.</span></div><div className="mt-1 text-[11px] text-muted-foreground">Meta contratual: {formatNumber(project.targetDays)} d.u.</div></div>
-                <div className={cn("rounded-lg border px-3 py-2 text-right", scenario ? exceeds ? "border-destructive/20 bg-danger-soft text-destructive" : "border-success/20 bg-success-soft text-success" : "bg-card text-muted-foreground")}><div className="text-[9px] font-semibold uppercase tracking-wider">{!scenario ? "Pendente" : exceeds ? "Acima da meta" : "Dentro da meta"}</div>{scenario && <div className="mt-1 font-mono text-xs">{exceeds ? "+" : "−"}{formatNumber(Math.abs(scenario.p85 - project.targetDays))} d.u.</div>}</div>
+                <div><div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">Margem tática P85<span className={cn("h-2 w-2 rounded-full", dotColor)} /></div><div className="mt-2 font-mono text-3xl font-semibold tracking-[-0.06em]">{scenario ? formatNumber(scenario.p85) : "—"}<span className="ml-1 text-xs font-normal tracking-normal text-muted-foreground">d.u.</span></div><div className="mt-1 text-[11px] text-muted-foreground">Meta contratual: {formatNumber(project.targetDays)} d.u.</div></div>
+                <div className={cn("rounded-lg border px-3 py-2 text-right", statusBadgeClass)}><div className="text-[9px] font-semibold uppercase tracking-wider">{statusLabel}</div>{scenario && <div className="mt-1 font-mono text-xs">{exceeds ? "+" : "−"}{formatNumber(Math.abs(scenario.p85 - project.targetDays))} d.u.</div>}</div>
               </div>
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] text-muted-foreground"><span className="font-mono">state_version <strong className="text-foreground">v{project.stateVersion}</strong></span><span className="font-mono">baseline <strong className="text-foreground">v{project.baselineVersion}</strong></span><span className="font-mono">c_rev {project.cRev.toFixed(2)}</span><span className="ml-auto flex items-center gap-2">{projectPending > 0 ? <><span className="h-1.5 w-1.5 rounded-full bg-warning" />{projectPending} pendente{projectPending > 1 ? "s" : ""}</> : <><ShieldCheck className="h-3.5 w-3.5 text-success" />Sem pendências</>}</span></div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] text-muted-foreground"><span className="font-mono">state_version <strong className="text-foreground">v{project.stateVersion}</strong></span><span className="font-mono">baseline <strong className="text-foreground">v{project.baselineVersion}</strong></span><span className="font-mono">c_rev {project.cRev.toFixed(2)}</span><span className="ml-auto flex items-center gap-2">{projectPending > 0 ? <><span className="h-1.5 w-1.5 rounded-full bg-warning" />{pendingLabel}</> : <><ShieldCheck className="h-3.5 w-3.5 text-success" />Sem pendências</>}</span></div>
               {scenario?.isStale && <div className="mt-4 border-t pt-3"><ProposalStatusBadge status="STALE" /><span className="ml-2 text-[10px] text-muted-foreground">Cenário calculado sobre v{scenario.simulatedStateVersion}</span></div>}
               </Link>
-              {isProjectManager && (
+              {isProjectManager ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-sm"
                   aria-label={`Excluir projeto ${project.name}`}
+                  title="Excluir apenas do Tática"
                   className="absolute right-3 top-3 text-muted-foreground hover:bg-danger-soft hover:text-destructive"
-                  onClick={() => setProjectToDelete({ id: project.id, name: project.name })}
+                  onClick={() => setProjectToDelete({ id: project.id, name: project.name, action: "delete" })}
                 >
                   <Trash2 className="h-4 w-4" />
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Sair do projeto ${project.name}`}
+                  title="Sair apenas do Tática"
+                  className="absolute right-3 top-3 text-muted-foreground hover:bg-danger-soft hover:text-destructive"
+                  onClick={() => setProjectToDelete({ id: project.id, name: project.name, action: "leave" })}
+                >
+                  <LogOut className="h-4 w-4" />
                 </Button>
               )}
             </div>
@@ -110,10 +135,18 @@ function ProjectsPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-base">
               <AlertTriangle className="h-4 w-4 text-destructive" />
-              Excluir projeto
+              {projectToDelete?.action === "leave" ? "Sair do projeto" : "Excluir projeto"}
             </DialogTitle>
             <DialogDescription className="pt-1 text-xs leading-relaxed">
-              Tem certeza que deseja excluir <strong className="text-foreground">{projectToDelete?.name}</strong> do seu workspace? O projeto será removido <strong className="text-foreground">apenas do Tática</strong> (seu repositório no GitHub não será afetado) e os registros de auditoria SHA-256 permanecerão preservados para rastreabilidade.
+              {projectToDelete?.action === "leave" ? (
+                <>
+                  Tem certeza que deseja sair de <strong className="text-foreground">{projectToDelete?.name}</strong>? Você sairá <strong className="text-foreground">apenas do Tática</strong> (seu acesso no repositório GitHub não será alterado).
+                </>
+              ) : (
+                <>
+                  Tem certeza que deseja excluir <strong className="text-foreground">{projectToDelete?.name}</strong> do seu workspace? O projeto será removido <strong className="text-foreground">apenas do Tática</strong> (seu repositório no GitHub não será afetado) e os registros de auditoria SHA-256 permanecerão preservados para rastreabilidade.
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="flex-col-reverse gap-2 sm:flex-row sm:gap-2">
@@ -121,8 +154,11 @@ function ProjectsPage() {
               Cancelar
             </Button>
             <Button type="button" variant="destructive" size="sm" disabled={deleting} onClick={() => void confirmDelete()}>
-              <Trash2 className="h-3.5 w-3.5" />
-              {deleting ? "Excluindo…" : "Confirmar exclusão"}
+              {projectToDelete?.action === "leave" ? <LogOut className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
+              {(() => {
+                const actionText = projectToDelete?.action === "leave" ? "Confirmar saída" : "Confirmar exclusão";
+                return deleting ? "Processando…" : actionText;
+              })()}
             </Button>
           </DialogFooter>
         </DialogContent>

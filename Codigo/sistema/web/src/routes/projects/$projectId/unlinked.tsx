@@ -1,0 +1,150 @@
+import { useCallback, useEffect, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { ExternalLink, GitCommit, GitPullRequest, Link2 } from "lucide-react";
+import { toast } from "sonner";
+import { EmptyState, PageHeader } from "@/components/common";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { apiRequest, isMockMode } from "@/lib/api-client";
+import { useDemo } from "@/lib/demo-store";
+
+export const Route = createFileRoute("/projects/$projectId/unlinked")({
+  component: UnlinkedPage,
+});
+
+type UnlinkedPR = { number: number; title: string; state: string; author_login: string; html_url: string };
+type UnlinkedCommit = { sha: string; message_sanitized: string; author_login: string; branch: string; html_url: string };
+
+function UnlinkedPage() {
+  const { projectId } = Route.useParams();
+  const { state } = useDemo();
+  const project = state.projects.find((p) => p.id === projectId);
+  const canManage = project?.userRole === "MANAGER";
+  const tasks = state.tasks.filter((t) => t.projectId === projectId);
+
+  const [prs, setPRs] = useState<UnlinkedPR[]>([]);
+  const [commits, setCommits] = useState<UnlinkedCommit[]>([]);
+  const [selectedTask, setSelectedTask] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(!isMockMode);
+
+  const load = useCallback(async () => {
+    if (isMockMode) return;
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ pull_requests: UnlinkedPR[]; commits: UnlinkedCommit[] }>(`/api/v1/projects/${projectId}/unlinked`);
+      setPRs(res.pull_requests ?? []);
+      setCommits(res.commits ?? []);
+    } catch {
+      setPRs([]);
+      setCommits([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function linkItem(kind: "pr" | "commit", ref: string) {
+    const taskId = selectedTask[`${kind}:${ref}`] ?? "";
+    if (!taskId) {
+      toast.error("Selecione uma tarefa antes de vincular.");
+      return;
+    }
+    try {
+      await apiRequest(`/api/v1/projects/${projectId}/unlinked/link`, {
+        method: "POST",
+        body: JSON.stringify({ kind, ref, task_id: taskId }),
+      });
+      toast.success("Vínculo criado com sucesso.");
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Falha ao vincular item.");
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Higiene de rastreabilidade"
+        title="Sem vínculo"
+        description="Pull requests e commits que ainda não pertencem a nenhuma tarefa da WBS (#N)."
+      />
+      {loading ? (
+        <Card className="p-8 text-center text-xs text-muted-foreground">Carregando itens sem vínculo…</Card>
+      ) : prs.length === 0 && commits.length === 0 ? (
+        <Card>
+          <EmptyState icon={<Link2 className="h-5 w-5" />} title="Tudo vinculado" description="Não há pull requests ou commits órfãos pendentes neste projeto." />
+        </Card>
+      ) : (
+        <div className="space-y-6">
+          {prs.length > 0 && (
+            <Card className="overflow-hidden">
+              <div className="border-b px-4 py-3 text-xs font-semibold">Pull Requests sem tarefa ({prs.length})</div>
+              <div className="divide-y">
+                {prs.map((pr) => {
+                  const key = `pr:${pr.number}`;
+                  return (
+                    <div key={pr.number} className="flex flex-wrap items-center gap-3 p-4">
+                      <GitPullRequest className="h-4 w-4 text-primary" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium">#{pr.number} {pr.title}</div>
+                        <div className="font-mono text-[11px] text-muted-foreground">@{pr.author_login || "desconhecido"} · {pr.state}</div>
+                      </div>
+                      {canManage && tasks.length > 0 && (
+                        <div className="flex items-center gap-2">
+                          <select
+                            className="h-8 rounded-md border bg-background px-2 text-xs"
+                            value={selectedTask[key] ?? ""}
+                            onChange={(e) => setSelectedTask((prev) => ({ ...prev, [key]: e.target.value }))}
+                          >
+                            <option value="">Escolher tarefa…</option>
+                            {tasks.map((t) => <option key={t.id} value={t.id}>{t.externalKey} {t.titleSanitized}</option>)}
+                          </select>
+                          <Button size="sm" onClick={() => void linkItem("pr", String(pr.number))}>Vincular</Button>
+                        </div>
+                      )}
+                      {pr.html_url && <a href={pr.html_url} target="_blank" rel="noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a>}
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
+          {commits.length > 0 && (
+            <Card className="overflow-hidden">
+              <div className="border-b px-4 py-3 text-xs font-semibold">Commits sem tarefa ({commits.length})</div>
+              <div className="divide-y">
+                {commits.map((cm) => {
+                  const key = `commit:${cm.sha}`;
+                  return (
+                    <div key={cm.sha} className="flex flex-wrap items-center gap-3 p-4">
+                      <GitCommit className="h-4 w-4 text-success" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium">{cm.message_sanitized}</div>
+                        <div className="font-mono text-[11px] text-muted-foreground">{cm.sha.slice(0, 7)} · @{cm.author_login || "desconhecido"} · {cm.branch}</div>
+                      </div>
+                      {canManage && tasks.length > 0 && (
+                        <div className="flex items-center gap-2">
+                          <select
+                            className="h-8 rounded-md border bg-background px-2 text-xs"
+                            value={selectedTask[key] ?? ""}
+                            onChange={(e) => setSelectedTask((prev) => ({ ...prev, [key]: e.target.value }))}
+                          >
+                            <option value="">Escolher tarefa…</option>
+                            {tasks.map((t) => <option key={t.id} value={t.id}>{t.externalKey} {t.titleSanitized}</option>)}
+                          </select>
+                          <Button size="sm" onClick={() => void linkItem("commit", cm.sha)}>Vincular</Button>
+                        </div>
+                      )}
+                      {cm.html_url && <a href={cm.html_url} target="_blank" rel="noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a>}
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+    </>
+  );
+}

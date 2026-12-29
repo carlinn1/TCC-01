@@ -85,6 +85,15 @@ SELECT id, project_id, delivery_id, event_type, payload_meta::text, observed_at
  ORDER BY observed_at DESC
  LIMIT 50`
 
+	sqlSelectActiveProjectByRepo = `
+SELECT p.id, p.name, p.target_days, p.state_version, p.baseline_version, p.c_rev, p.lambda
+  FROM projects p
+  JOIN project_github_integrations gi ON gi.project_id = p.id
+ WHERE lower(gi.repo_owner) = lower($1)
+   AND lower(gi.repo_name) = lower($2)
+   AND p.archived_at IS NULL
+ LIMIT 1`
+
 	sqlSelectGitHubIntegration = `
 SELECT project_id, repo_owner, repo_name, access_token_enc, webhook_secret_enc, sync_status
   FROM project_github_integrations
@@ -244,6 +253,15 @@ func (r *PostgresRepository) AddDependency(ctx context.Context, d domain.Depende
 func (r *PostgresRepository) UpsertGitHubIntegration(ctx context.Context, rec GitHubIntegrationRecord) error {
 	_, err := r.db.ExecContext(ctx, sqlUpsertGitHubIntegration, rec.ProjectID, rec.RepoOwner, rec.RepoName, rec.AccessTokenEnc, rec.WebhookSecretEnc)
 	return err
+}
+
+// FindActiveProjectByRepo finds any active (non-archived) project linked to owner/repo across all users.
+func (r *PostgresRepository) FindActiveProjectByRepo(ctx context.Context, owner, name string) (domain.Project, error) {
+	var p domain.Project
+	err := r.db.QueryRowContext(ctx, sqlSelectActiveProjectByRepo, owner, name).Scan(
+		&p.ID, &p.Name, &p.TargetDays, &p.StateVersion, &p.BaselineVersion, &p.CRev, &p.Lambda,
+	)
+	return p, err
 }
 
 // GetGitHubIntegration loads the encrypted GitHub repository link for a project.

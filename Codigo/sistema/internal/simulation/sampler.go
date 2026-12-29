@@ -57,7 +57,7 @@ func sampleGamma(rng *splitMix64, alpha float64) float64 {
 }
 
 func samplePERTBeta(rng *splitMix64, t domain.Task, lambda float64) float64 {
-	if t.Status == domain.StatusCancelled || t.Status == domain.StatusDone || t.ProgressC >= 1.0 {
+	if t.NeedsEstimate || t.Status == domain.StatusCancelled || t.Status == domain.StatusDone || t.ProgressC >= 1.0 {
 		return 0
 	}
 	rem := 1.0 - t.ProgressC

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/crypto"
+	"github.com/carlinn1/tcc-sistema/internal/domain"
 	"github.com/carlinn1/tcc-sistema/internal/githubsync"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
@@ -28,11 +30,17 @@ type storedGitHubIntegration struct {
 	SyncStatus       string
 }
 
+type githubSyncSummary struct {
+	SyncedTasks   int `json:"synced_tasks"`
+	SyncedPRs     int `json:"synced_prs"`
+	SyncedCommits int `json:"synced_commits"`
+	SyncedCIRuns  int `json:"synced_ci_runs"`
+}
+
 func (s *Server) handleConfigureGitHub(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
-	if err != nil || role != auth.RoleManager {
+	if role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err != nil || role != auth.RoleManager {
 		writeErr(w, http.StatusForbidden, "only project MANAGER can configure GitHub integration")
 		return
 	}
@@ -45,6 +53,10 @@ func (s *Server) handleConfigureGitHub(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.saveGitHubConfig(w, projectID, req)
+}
+
+func (s *Server) saveGitHubConfig(w http.ResponseWriter, projectID string, req githubConfigReq) {
 	tokEnc, err := s.sealer.Encrypt(req.AccessToken)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to encrypt access token")
@@ -61,11 +73,208 @@ func (s *Server) handleConfigureGitHub(w http.ResponseWriter, r *http.Request) {
 		AccessTokenEnc: tokEnc, WebhookSecretEnc: secEnc, SyncStatus: "PENDING",
 	}
 	s.store.mu.Unlock()
-	// Never return plaintext secrets in response
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project_id": projectID, "repo_owner": req.RepoOwner, "repo_name": req.RepoName,
 		"has_token": tokEnc != "", "has_webhook_secret": secEnc != "", "sync_status": "PENDING",
 	})
+}
+
+type syncProjectCtx struct {
+	projectID string
+	cfg       storedGitHubIntegration
+	actorID   string
+}
+
+func (s *Server) persistSyncedTasks(ctx context.Context, sc syncProjectCtx, tasks []domain.Task) error {
+	now := time.Now().UTC()
+	s.store.mu.Lock()
+	s.store.tasks[sc.projectID] = tasks
+	sc.cfg.LastSyncAt = &now
+	sc.cfg.SyncStatus = "SYNCED"
+	s.store.github[sc.projectID] = sc.cfg
+	s.store.mu.Unlock()
+	if s.pg == nil {
+		return nil
+	}
+	for _, t := range tasks {
+		if err := s.pg.UpsertTask(ctx, t); err != nil {
+			return err
+		}
+	}
+	meta, _ := json.Marshal(map[string]any{"repo": sc.cfg.RepoOwner + "/" + sc.cfg.RepoName, "synced_tasks": len(tasks), "source": "github_sync"})
+	_ = s.pg.InsertProjectEvent(ctx, storage.ProjectEventRecord{
+		ID: newUUIDv4(), ProjectID: sc.projectID, DeliveryID: fmt.Sprintf("sync-%d", now.UnixNano()),
+		EventType: "github.sync", PayloadMeta: string(meta), ObservedAt: now,
+	})
+	if sc.actorID != "" {
+		_ = s.pg.InsertAuditLog(ctx, sc.projectID, sc.actorID, "GITHUB_SYNC", string(meta))
+	}
+	return nil
+}
+
+func buildTaskKeyMap(tasks []domain.Task) map[string]string {
+	m := make(map[string]string, len(tasks))
+	for _, t := range tasks {
+		m[t.ExternalKey] = t.ID
+	}
+	return m
+}
+
+func lookupLinkedTaskID(taskByKey map[string]string, issueNum *int) string {
+	if issueNum == nil {
+		return ""
+	}
+	return taskByKey[fmt.Sprintf("#%d", *issueNum)]
+}
+
+func (s *Server) syncPRs(ctx context.Context, ghParams githubsync.FetchParams, taskByKey map[string]string) int {
+	prPage, err := s.ghSyncer.FetchPullRequests(ctx, ghParams, githubsync.PageOptions{Page: 1, PerPage: 30, EnrichDetails: true})
+	if err != nil {
+		return 0
+	}
+	out := make([]StoredPullRequest, 0, len(prPage.Items))
+	for _, pr := range prPage.Items {
+		out = append(out, StoredPullRequest{PullRequestRecord: pr, TaskID: lookupLinkedTaskID(taskByKey, pr.LinkedIssueNumber)})
+	}
+	s.store.mu.Lock()
+	s.store.pullRequests[ghParams.ProjectID] = out
+	s.store.syncCursors[ghParams.ProjectID+":pulls"] = prPage.RateLimit
+	s.store.mu.Unlock()
+	if ep, ok := s.pg.(githubEntitiesPersister); ok {
+		s.persistPRRows(ctx, ep, prPersistBatch{projectID: ghParams.ProjectID, prs: out})
+	}
+	return len(out)
+}
+
+type prPersistBatch struct {
+	projectID string
+	prs       []StoredPullRequest
+}
+
+func (s *Server) persistPRRows(ctx context.Context, ep githubEntitiesPersister, batch prPersistBatch) {
+	for _, pr := range batch.prs {
+		_ = ep.UpsertGitHubPullRequest(ctx, storage.GitHubPRRecord{
+			ID: newUUIDv4(), ProjectID: batch.projectID, Number: pr.Number, Title: pr.Title,
+			State: pr.State, AuthorLogin: pr.AuthorLogin, Reviewers: pr.Reviewers,
+			MergedByLogin: pr.MergedByLogin, LinkedIssueNumber: pr.LinkedIssueNumber,
+			TaskID: pr.TaskID, HTMLURL: pr.HTMLURL, CreatedAt: pr.CreatedAt,
+			UpdatedAt: pr.UpdatedAt, MergedAt: pr.MergedAt,
+		})
+	}
+}
+
+func (s *Server) syncCommits(ctx context.Context, ghParams githubsync.FetchParams, taskByKey map[string]string) int {
+	branches := []string{""}
+	if bList, _, err := s.ghSyncer.FetchBranches(ctx, ghParams); err == nil && len(bList) > 0 {
+		branches = bList[:min(len(bList), 3)]
+	}
+	seen := make(map[string]struct{})
+	out := make([]StoredCommit, 0)
+	for _, br := range branches {
+		cmPage, err := s.ghSyncer.FetchCommitsByBranch(ctx, ghParams, githubsync.PageOptions{Branch: br, Page: 1, PerPage: 30})
+		if err != nil {
+			continue
+		}
+		out = appendUniqueCommits(out, cmPage.Items, commitDedupCtx{seen: seen, taskByKey: taskByKey})
+		if cmPage.RateLimit.Remaining >= 0 && cmPage.RateLimit.Remaining < 15 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return 0
+	}
+	s.store.mu.Lock()
+	s.store.commits[ghParams.ProjectID] = out
+	s.store.mu.Unlock()
+	if ep, ok := s.pg.(githubEntitiesPersister); ok {
+		s.persistCommitRows(ctx, ep, commitPersistBatch{projectID: ghParams.ProjectID, commits: out})
+	}
+	return len(out)
+}
+
+type commitDedupCtx struct {
+	seen      map[string]struct{}
+	taskByKey map[string]string
+}
+
+type commitPersistBatch struct {
+	projectID string
+	commits   []StoredCommit
+}
+
+func appendUniqueCommits(dst []StoredCommit, items []githubsync.CommitRecord, dc commitDedupCtx) []StoredCommit {
+	for _, cm := range items {
+		if _, dup := dc.seen[cm.SHA]; dup {
+			continue
+		}
+		dc.seen[cm.SHA] = struct{}{}
+		dst = append(dst, StoredCommit{CommitRecord: cm, TaskID: lookupLinkedTaskID(dc.taskByKey, cm.LinkedIssueNumber)})
+	}
+	return dst
+}
+
+func (s *Server) persistCommitRows(ctx context.Context, ep githubEntitiesPersister, batch commitPersistBatch) {
+	for _, cm := range batch.commits {
+		_ = ep.UpsertGitHubCommit(ctx, storage.GitHubCommitRecord{
+			ProjectID: batch.projectID, SHA: cm.SHA, AuthorLogin: cm.AuthorLogin,
+			MessageSanitized: cm.MessageSanitized, Branch: cm.Branch,
+			TaskID: cm.TaskID, CommittedAt: cm.CommittedAt, HTMLURL: cm.HTMLURL,
+		})
+	}
+}
+
+func (s *Server) syncCIRuns(ctx context.Context, ghParams githubsync.FetchParams) int {
+	ciPage, err := s.ghSyncer.FetchCIRuns(ctx, ghParams, githubsync.PageOptions{Page: 1, PerPage: 30})
+	if err != nil {
+		return 0
+	}
+	s.store.mu.Lock()
+	s.store.ciRuns[ghParams.ProjectID] = ciPage.Items
+	s.store.syncCursors[ghParams.ProjectID+":actions"] = ciPage.RateLimit
+	s.store.mu.Unlock()
+	if ep, ok := s.pg.(githubEntitiesPersister); ok {
+		for _, run := range ciPage.Items {
+			_ = ep.UpsertCIRun(ctx, storage.CIRunStorageRecord{
+				ID: newUUIDv4(), ProjectID: ghParams.ProjectID, RunID: run.RunID,
+				PRNumber: run.PRNumber, WorkflowName: run.WorkflowName,
+				Conclusion: run.Conclusion, Attempt: run.Attempt,
+				HTMLURL: run.HTMLURL, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt,
+			})
+		}
+	}
+	return len(ciPage.Items)
+}
+
+func (s *Server) syncGitHubAll(ctx context.Context, sc syncProjectCtx) (githubSyncSummary, error) {
+	token, _ := s.sealer.Decrypt(sc.cfg.AccessTokenEnc)
+	ghParams := githubsync.FetchParams{ProjectID: sc.projectID, Repo: githubsync.RepoRef{Owner: sc.cfg.RepoOwner, Name: sc.cfg.RepoName}, Token: token}
+	tasks, err := s.ghSyncer.FetchTasks(ctx, ghParams)
+	if err != nil {
+		return githubSyncSummary{}, err
+	}
+	if err := s.persistSyncedTasks(ctx, sc, tasks); err != nil {
+		return githubSyncSummary{}, err
+	}
+	taskByKey := buildTaskKeyMap(tasks)
+	sum := githubSyncSummary{
+		SyncedTasks:   len(tasks),
+		SyncedPRs:     s.syncPRs(ctx, ghParams, taskByKey),
+		SyncedCommits: s.syncCommits(ctx, ghParams, taskByKey),
+		SyncedCIRuns:  s.syncCIRuns(ctx, ghParams),
+	}
+	var rawCollabs []githubCollaboratorAPIItem
+	path := "/repos/" + sc.cfg.RepoOwner + "/" + sc.cfg.RepoName + "/collaborators?per_page=100"
+	if status, cErr := s.githubAPIGet(ctx, ghGetReq{token: token, path: path, dst: &rawCollabs}); cErr == nil && status == http.StatusOK && len(rawCollabs) > 0 {
+		s.reconcileGitHubCollaborators(ctx, ghReconcileReq{projectID: sc.projectID, actorID: actorOrDefault(sc.actorID), raw: rawCollabs})
+	}
+	return sum, nil
+}
+
+func actorOrDefault(actorID string) string {
+	if actorID == "" {
+		return "github-sync"
+	}
+	return actorID
 }
 
 func (s *Server) handleSyncGitHub(w http.ResponseWriter, r *http.Request) {
@@ -74,62 +283,25 @@ func (s *Server) handleSyncGitHub(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
-	s.store.mu.RLock()
-	cfg, ok := s.store.github[projectID]
-	s.store.mu.RUnlock()
-	if !ok && s.pg != nil {
-		if pgCfg, err := s.pg.GetGitHubIntegration(r.Context(), projectID); err == nil && pgCfg.RepoOwner != "" && pgCfg.RepoName != "" {
-			cfg = storedGitHubIntegration{
-				RepoOwner: pgCfg.RepoOwner, RepoName: pgCfg.RepoName,
-				AccessTokenEnc: pgCfg.AccessTokenEnc, WebhookSecretEnc: pgCfg.WebhookSecretEnc, SyncStatus: pgCfg.SyncStatus,
-			}
-			ok = true
-		}
-	}
+	cfg, ok := s.projectGitHubConfig(r.Context(), projectID)
 	if !ok {
 		writeErr(w, http.StatusBadRequest, "github integration not configured for this project")
 		return
 	}
-	token, _ := s.sealer.Decrypt(cfg.AccessTokenEnc)
-	tasks, err := s.ghSyncer.FetchTasks(r.Context(), githubsync.FetchParams{
-		ProjectID: projectID, Repo: githubsync.RepoRef{Owner: cfg.RepoOwner, Name: cfg.RepoName}, Token: token,
-	})
+	actorID := ""
+	if claims, ok := auth.ClaimsFromContext(r.Context()); ok {
+		actorID = claims.Sub
+	}
+	summary, err := s.syncGitHubAll(r.Context(), syncProjectCtx{projectID: projectID, cfg: cfg, actorID: actorID})
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "github sync failed")
 		return
 	}
-	s.store.mu.Lock()
-	s.store.tasks[projectID] = tasks
-	now := time.Now().UTC()
-	cfg.LastSyncAt = &now
-	cfg.SyncStatus = "SYNCED"
-	s.store.github[projectID] = cfg
-	s.store.mu.Unlock()
-	if s.pg != nil {
-		for _, t := range tasks {
-			if err := s.pg.UpsertTask(r.Context(), t); err != nil {
-				writeErr(w, http.StatusInternalServerError, "failed to persist synced tasks")
-				return
-			}
-		}
-		metaBytes, _ := json.Marshal(map[string]any{
-			"repo":         cfg.RepoOwner + "/" + cfg.RepoName,
-			"synced_tasks": len(tasks),
-			"source":       "manual_sync",
-		})
-		_ = s.pg.InsertProjectEvent(r.Context(), storage.ProjectEventRecord{
-			ID:          newUUIDv4(),
-			ProjectID:   projectID,
-			DeliveryID:  fmt.Sprintf("sync-%d", now.UnixNano()),
-			EventType:   "github.sync",
-			PayloadMeta: string(metaBytes),
-			ObservedAt:  now,
-		})
-		if claims, ok := auth.ClaimsFromContext(r.Context()); ok {
-			_ = s.pg.InsertAuditLog(r.Context(), projectID, claims.Sub, "GITHUB_SYNC", string(metaBytes))
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"synced_tasks": len(tasks), "sync_status": "SYNCED"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"synced_tasks": summary.SyncedTasks, "synced_prs": summary.SyncedPRs,
+		"synced_commits": summary.SyncedCommits, "synced_ci_runs": summary.SyncedCIRuns,
+		"sync_status": "SYNCED",
+	})
 }
 
 func defaultDevSealer() *crypto.Sealer {

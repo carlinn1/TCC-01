@@ -200,12 +200,23 @@ func Run(cfg Config) (Result, error) {
 func computeDeterministicCPM(g *compiledGraph, lambda float64) float64 {
 	durs := make([]float64, len(g.tasks))
 	for i, t := range g.tasks {
-		if t.Status != domain.StatusCancelled && t.Status != domain.StatusDone {
+		if !t.NeedsEstimate && t.Status != domain.StatusCancelled && t.Status != domain.StatusDone {
 			durs[i] = ((t.TO + lambda*t.TM + t.TP) / (lambda + 2.0)) * (1.0 - t.ProgressC)
 		}
 	}
 	total, _ := runCPM(g, durs)
 	return total
+}
+
+// CountUnestimatedActive returns how many non-done/non-cancelled tasks still require estimation.
+func CountUnestimatedActive(tasks []domain.Task) int {
+	n := 0
+	for _, t := range tasks {
+		if t.NeedsEstimate && t.Status != domain.StatusDone && t.Status != domain.StatusCancelled {
+			n++
+		}
+	}
+	return n
 }
 
 type iterRangeJob struct {

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Boxes, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Github, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sparkles, Sun, User, Users, X } from "lucide-react";
+import { Activity, AlertTriangle, Boxes, Calculator, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Flag, Github, Link2, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sparkles, Sun, User, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { Logo, LogoMark } from "@/components/logo";
 import { RoleBadge } from "@/components/common";
@@ -38,6 +38,22 @@ function ProjectNavigation({ projectId, onNavigate }: { projectId: string; onNav
       </Link>
       <Link to="/projects/$projectId/team" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
         <Users className="h-4 w-4" />Equipe &amp; GitHub
+      </Link>
+      <div className="mt-4 mb-1 px-3 text-[9px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Fluxo GitHub</div>
+      <Link to="/projects/$projectId/activity" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
+        <Activity className="h-4 w-4" />Atividade
+      </Link>
+      <Link to="/projects/$projectId/estimates" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
+        <Calculator className="h-4 w-4" />Estimativas
+      </Link>
+      <Link to="/projects/$projectId/unlinked" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
+        <Link2 className="h-4 w-4" />Sem vínculo
+      </Link>
+      <Link to="/projects/$projectId/bottlenecks" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
+        <AlertTriangle className="h-4 w-4" />Gargalos
+      </Link>
+      <Link to="/projects/$projectId/milestones" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
+        <Flag className="h-4 w-4" />Marcos
       </Link>
     </nav>
   );

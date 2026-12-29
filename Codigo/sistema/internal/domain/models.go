@@ -44,6 +44,15 @@ type Task struct {
 	TP             float64    `json:"t_p"`
 	ProgressC      float64    `json:"progress_c"`
 	Status         TaskStatus `json:"status"`
+	NeedsEstimate  bool       `json:"needs_estimate"`
+	Labels         []string   `json:"labels,omitempty"`
+	Milestone      string     `json:"milestone,omitempty"`
+	OpenedByLogin  string     `json:"opened_by_login,omitempty"`
+	ClosedByLogin  string     `json:"closed_by_login,omitempty"`
+	Assignees      []string   `json:"assignees,omitempty"`
+	GitHubURL      string     `json:"github_url,omitempty"`
+	OpenedAt       *time.Time `json:"opened_at,omitempty"`
+	ClosedAt       *time.Time `json:"closed_at,omitempty"`
 	StartedAt      *time.Time `json:"started_at,omitempty"`
 	CompletedAt    *time.Time `json:"completed_at,omitempty"`
 	ActualDays     *float64   `json:"actual_days,omitempty"`

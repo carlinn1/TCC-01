@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
@@ -91,8 +93,45 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	eventType := "PR_READY_FOR_REVIEW"
-	if ghEvent == "workflow_run" || ghEvent == "check_suite" {
+	switch ghEvent {
+	case "workflow_run", "check_suite":
 		eventType = "CI_FAILURE"
+	case "pull_request_review":
+		eventType = "PR_REVIEW_SUBMITTED"
+	case "push":
+		eventType = "PUSH"
+	case "issues":
+		eventType = "ISSUE_UPDATED"
+	case "member":
+		eventType = "MEMBER_UPDATED"
+		var payload struct {
+			Action string `json:"action"`
+			Member struct {
+				Login string `json:"login"`
+			} `json:"member"`
+		}
+		if err := json.Unmarshal(body, &payload); err == nil && payload.Action == "removed" && payload.Member.Login != "" {
+			if target, found := s.findUserByGitHubUsername(r.Context(), payload.Member.Login); found {
+				if mRole, rErr := s.users.GetMemberRole(r.Context(), projectID, target.ID); rErr == nil {
+					canRemove := mRole != auth.RoleManager
+					if !canRemove {
+						if members, mErr := s.users.ListProjectMembers(r.Context(), projectID); mErr == nil {
+							mgrs := 0
+							for _, m := range members {
+								if m.Role == auth.RoleManager {
+									mgrs++
+								}
+							}
+							canRemove = mgrs > 1
+						}
+					}
+					if canRemove {
+						_ = s.removeMemberInternal(r.Context(), projectID, target.ID)
+						s.appendAuditEvent(projectID, "github-webhook", "MEMBER_REMOVED_FROM_GITHUB", fmt.Sprintf(`{"github_username":"%s","user_id":"%s"}`, payload.Member.Login, target.ID))
+					}
+				}
+			}
+		}
 	}
 	meta := fmt.Sprintf(`{"github_event":"%s","repository":"%s/%s"}`, ghEvent, cfg.RepoOwner, cfg.RepoName)
 	if s.pg != nil {

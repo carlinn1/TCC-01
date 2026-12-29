@@ -115,7 +115,7 @@ func TestAutoNotifyCollaboratorsOnGitHubImport(t *testing.T) {
 
 	inviter, _ := srv.users.GetUserByID(t.Context(), sMgr.User.ID)
 	inviter.GitHubUsername = "carlinn1"
-	notified := srv.notifyMatchingGitHubCollaborators(t.Context(), "fake-token", "p-import", "carlinn1/TCC-01", "carlinn1", "TCC-01", inviter)
+	notified := srv.notifyMatchingGitHubCollaborators(t.Context(), collabNotifyParams{token: "fake-token", projectID: "p-import", projectName: "carlinn1/TCC-01", owner: "carlinn1", repo: "TCC-01", inviter: inviter})
 	if notified != 1 {
 		t.Fatalf("expected 1 collaborator notified automatically, got %d", notified)
 	}

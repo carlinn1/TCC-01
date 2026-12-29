@@ -27,11 +27,11 @@ function Delta({ value, suffix = " d.u.", inverse = false }: { value: number; su
 }
 
 export function ProposalCard({ proposal, project, tasks }: { proposal: Proposal; project: Project; tasks: Task[] }) {
-  const { session, approveProposal, rejectProposal } = useDemo();
+  const { approveProposal, rejectProposal } = useDemo();
   const [confirmed, setConfirmed] = useState(false);
   const [justification, setJustification] = useState("");
   const id = useId();
-  const role = session?.role ?? "AUDITOR";
+  const role = project.userRole ?? "AUDITOR";
   const isStale = proposal.status === "STALE" || proposal.baseStateVersion < project.stateVersion;
   const needsDoubleConfirmation = requiresDoubleConfirmation(proposal, project.scenario?.p85 ?? 0);
   const blockReason = approvalBlockReason(proposal, project.stateVersion, project.scenario?.p85 ?? 0, role, confirmed, justification);

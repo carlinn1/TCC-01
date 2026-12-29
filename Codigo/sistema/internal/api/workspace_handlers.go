@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/carlinn1/tcc-sistema/internal/audit"
@@ -73,6 +74,95 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	delete(s.store.auditLogs, projectID)
 	s.store.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "project_id": projectID})
+}
+
+type memberRemover interface {
+	RemoveProjectMember(ctx context.Context, projectID, userID string) error
+}
+
+func (s *Server) countProjectManagers(ctx context.Context, projectID string) (int, error) {
+	members, err := s.users.ListProjectMembers(ctx, projectID)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, m := range members {
+		if m.Role == auth.RoleManager {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (s *Server) checkNotLastManager(ctx context.Context, projectID string, role auth.Role) (int, string) {
+	if role != auth.RoleManager {
+		return 0, ""
+	}
+	mgrCount, err := s.countProjectManagers(ctx, projectID)
+	if err != nil {
+		return http.StatusInternalServerError, "failed to verify project managers"
+	}
+	if mgrCount <= 1 {
+		return http.StatusBadRequest, "cannot remove or leave as the last project MANAGER"
+	}
+	return 0, ""
+}
+
+func (s *Server) handleLeaveProject(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	s.store.mu.Lock()
+	role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
+	if err != nil {
+		s.store.mu.Unlock()
+		writeErr(w, http.StatusForbidden, "not a member of this project")
+		return
+	}
+	if code, msg := s.checkNotLastManager(r.Context(), projectID, role); code != 0 {
+		s.store.mu.Unlock()
+		writeErr(w, code, msg)
+		return
+	}
+	if err := s.removeMemberInternal(r.Context(), projectID, claims.Sub); err != nil {
+		s.store.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, "failed to leave project")
+		return
+	}
+	s.store.mu.Unlock()
+	s.appendAuditEvent(projectID, claims.Sub, "MEMBER_LEFT_PROJECT", `{"scope":"tatica_only"}`)
+	writeJSON(w, http.StatusOK, map[string]any{"left": true, "project_id": projectID})
+}
+
+func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	targetUserID := r.PathValue("userID")
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	s.store.mu.Lock()
+	callerRole, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
+	if err != nil || callerRole != auth.RoleManager {
+		s.store.mu.Unlock()
+		writeErr(w, http.StatusForbidden, "only project MANAGER can remove members")
+		return
+	}
+	targetRole, tErr := s.users.GetMemberRole(r.Context(), projectID, targetUserID)
+	if tErr != nil {
+		s.store.mu.Unlock()
+		writeErr(w, http.StatusNotFound, "member not found in this project")
+		return
+	}
+	if code, msg := s.checkNotLastManager(r.Context(), projectID, targetRole); code != 0 {
+		s.store.mu.Unlock()
+		writeErr(w, code, msg)
+		return
+	}
+	if err := s.removeMemberInternal(r.Context(), projectID, targetUserID); err != nil {
+		s.store.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, "failed to remove member")
+		return
+	}
+	s.store.mu.Unlock()
+	s.appendAuditEvent(projectID, claims.Sub, "MEMBER_REMOVED_BY_MANAGER", `{"removed_user_id":"`+targetUserID+`","scope":"tatica_only"}`)
+	writeJSON(w, http.StatusOK, map[string]any{"removed": true, "project_id": projectID, "user_id": targetUserID})
 }
 
 func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) {

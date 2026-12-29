@@ -26,11 +26,14 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defaultLabel := "IA simulada"
+	defaultMode := "stub"
 	if _, ok := s.llmClient.(*llm.GeminiClient); ok {
 		defaultLabel = "Gemini 2.5 Flash"
+		defaultMode = "live"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"default_label": defaultLabel,
+		"mode":          defaultMode,
 		"providers":     s.llmCatalog.Options(),
 	})
 }

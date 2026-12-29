@@ -17,11 +17,16 @@ import { Route as ProjectsProjectIdRouteImport } from './routes/projects/$projec
 import { Route as AuthGithubCallbackRouteImport } from './routes/auth/github/callback'
 import { Route as AuthGoogleCallbackRouteImport } from './routes/auth/google/callback'
 import { Route as ProjectsProjectIdIndexRouteImport } from './routes/projects/$projectId/index'
+import { Route as ProjectsProjectIdActivityRouteImport } from './routes/projects/$projectId/activity'
 import { Route as ProjectsProjectIdApprovalsRouteImport } from './routes/projects/$projectId/approvals'
 import { Route as ProjectsProjectIdAssistantRouteImport } from './routes/projects/$projectId/assistant'
 import { Route as ProjectsProjectIdAuditRouteImport } from './routes/projects/$projectId/audit'
+import { Route as ProjectsProjectIdBottlenecksRouteImport } from './routes/projects/$projectId/bottlenecks'
 import { Route as ProjectsProjectIdDraftRisksRouteImport } from './routes/projects/$projectId/draft-risks'
+import { Route as ProjectsProjectIdEstimatesRouteImport } from './routes/projects/$projectId/estimates'
+import { Route as ProjectsProjectIdMilestonesRouteImport } from './routes/projects/$projectId/milestones'
 import { Route as ProjectsProjectIdTeamRouteImport } from './routes/projects/$projectId/team'
+import { Route as ProjectsProjectIdUnlinkedRouteImport } from './routes/projects/$projectId/unlinked'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -63,6 +68,12 @@ const ProjectsProjectIdIndexRoute = ProjectsProjectIdIndexRouteImport.update({
   path: '/',
   getParentRoute: () => ProjectsProjectIdRoute,
 } as any)
+const ProjectsProjectIdActivityRoute =
+  ProjectsProjectIdActivityRouteImport.update({
+    id: '/activity',
+    path: '/activity',
+    getParentRoute: () => ProjectsProjectIdRoute,
+  } as any)
 const ProjectsProjectIdApprovalsRoute =
   ProjectsProjectIdApprovalsRouteImport.update({
     id: '/approvals',
@@ -80,10 +91,28 @@ const ProjectsProjectIdAuditRoute = ProjectsProjectIdAuditRouteImport.update({
   path: '/audit',
   getParentRoute: () => ProjectsProjectIdRoute,
 } as any)
+const ProjectsProjectIdBottlenecksRoute =
+  ProjectsProjectIdBottlenecksRouteImport.update({
+    id: '/bottlenecks',
+    path: '/bottlenecks',
+    getParentRoute: () => ProjectsProjectIdRoute,
+  } as any)
 const ProjectsProjectIdDraftRisksRoute =
   ProjectsProjectIdDraftRisksRouteImport.update({
     id: '/draft-risks',
     path: '/draft-risks',
+    getParentRoute: () => ProjectsProjectIdRoute,
+  } as any)
+const ProjectsProjectIdEstimatesRoute =
+  ProjectsProjectIdEstimatesRouteImport.update({
+    id: '/estimates',
+    path: '/estimates',
+    getParentRoute: () => ProjectsProjectIdRoute,
+  } as any)
+const ProjectsProjectIdMilestonesRoute =
+  ProjectsProjectIdMilestonesRouteImport.update({
+    id: '/milestones',
+    path: '/milestones',
     getParentRoute: () => ProjectsProjectIdRoute,
   } as any)
 const ProjectsProjectIdTeamRoute = ProjectsProjectIdTeamRouteImport.update({
@@ -91,6 +120,12 @@ const ProjectsProjectIdTeamRoute = ProjectsProjectIdTeamRouteImport.update({
   path: '/team',
   getParentRoute: () => ProjectsProjectIdRoute,
 } as any)
+const ProjectsProjectIdUnlinkedRoute =
+  ProjectsProjectIdUnlinkedRouteImport.update({
+    id: '/unlinked',
+    path: '/unlinked',
+    getParentRoute: () => ProjectsProjectIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -100,11 +135,16 @@ export interface FileRoutesByFullPath {
   '/projects/': typeof ProjectsIndexRoute
   '/auth/github/callback': typeof AuthGithubCallbackRoute
   '/auth/google/callback': typeof AuthGoogleCallbackRoute
+  '/projects/$projectId/activity': typeof ProjectsProjectIdActivityRoute
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
+  '/projects/$projectId/bottlenecks': typeof ProjectsProjectIdBottlenecksRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
+  '/projects/$projectId/estimates': typeof ProjectsProjectIdEstimatesRoute
+  '/projects/$projectId/milestones': typeof ProjectsProjectIdMilestonesRoute
   '/projects/$projectId/team': typeof ProjectsProjectIdTeamRoute
+  '/projects/$projectId/unlinked': typeof ProjectsProjectIdUnlinkedRoute
   '/projects/$projectId/': typeof ProjectsProjectIdIndexRoute
 }
 export interface FileRoutesByTo {
@@ -114,11 +154,16 @@ export interface FileRoutesByTo {
   '/projects': typeof ProjectsIndexRoute
   '/auth/github/callback': typeof AuthGithubCallbackRoute
   '/auth/google/callback': typeof AuthGoogleCallbackRoute
+  '/projects/$projectId/activity': typeof ProjectsProjectIdActivityRoute
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
+  '/projects/$projectId/bottlenecks': typeof ProjectsProjectIdBottlenecksRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
+  '/projects/$projectId/estimates': typeof ProjectsProjectIdEstimatesRoute
+  '/projects/$projectId/milestones': typeof ProjectsProjectIdMilestonesRoute
   '/projects/$projectId/team': typeof ProjectsProjectIdTeamRoute
+  '/projects/$projectId/unlinked': typeof ProjectsProjectIdUnlinkedRoute
   '/projects/$projectId': typeof ProjectsProjectIdIndexRoute
 }
 export interface FileRoutesById {
@@ -130,11 +175,16 @@ export interface FileRoutesById {
   '/projects/': typeof ProjectsIndexRoute
   '/auth/github/callback': typeof AuthGithubCallbackRoute
   '/auth/google/callback': typeof AuthGoogleCallbackRoute
+  '/projects/$projectId/activity': typeof ProjectsProjectIdActivityRoute
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
+  '/projects/$projectId/bottlenecks': typeof ProjectsProjectIdBottlenecksRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
+  '/projects/$projectId/estimates': typeof ProjectsProjectIdEstimatesRoute
+  '/projects/$projectId/milestones': typeof ProjectsProjectIdMilestonesRoute
   '/projects/$projectId/team': typeof ProjectsProjectIdTeamRoute
+  '/projects/$projectId/unlinked': typeof ProjectsProjectIdUnlinkedRoute
   '/projects/$projectId/': typeof ProjectsProjectIdIndexRoute
 }
 export interface FileRouteTypes {
@@ -147,11 +197,16 @@ export interface FileRouteTypes {
     | '/projects/'
     | '/auth/github/callback'
     | '/auth/google/callback'
+    | '/projects/$projectId/activity'
     | '/projects/$projectId/approvals'
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
+    | '/projects/$projectId/bottlenecks'
     | '/projects/$projectId/draft-risks'
+    | '/projects/$projectId/estimates'
+    | '/projects/$projectId/milestones'
     | '/projects/$projectId/team'
+    | '/projects/$projectId/unlinked'
     | '/projects/$projectId/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -161,11 +216,16 @@ export interface FileRouteTypes {
     | '/projects'
     | '/auth/github/callback'
     | '/auth/google/callback'
+    | '/projects/$projectId/activity'
     | '/projects/$projectId/approvals'
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
+    | '/projects/$projectId/bottlenecks'
     | '/projects/$projectId/draft-risks'
+    | '/projects/$projectId/estimates'
+    | '/projects/$projectId/milestones'
     | '/projects/$projectId/team'
+    | '/projects/$projectId/unlinked'
     | '/projects/$projectId'
   id:
     | '__root__'
@@ -176,11 +236,16 @@ export interface FileRouteTypes {
     | '/projects/'
     | '/auth/github/callback'
     | '/auth/google/callback'
+    | '/projects/$projectId/activity'
     | '/projects/$projectId/approvals'
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
+    | '/projects/$projectId/bottlenecks'
     | '/projects/$projectId/draft-risks'
+    | '/projects/$projectId/estimates'
+    | '/projects/$projectId/milestones'
     | '/projects/$projectId/team'
+    | '/projects/$projectId/unlinked'
     | '/projects/$projectId/'
   fileRoutesById: FileRoutesById
 }
@@ -252,6 +317,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProjectsProjectIdIndexRouteImport
       parentRoute: typeof ProjectsProjectIdRoute
     }
+    '/projects/$projectId/activity': {
+      id: '/projects/$projectId/activity'
+      path: '/activity'
+      fullPath: '/projects/$projectId/activity'
+      preLoaderRoute: typeof ProjectsProjectIdActivityRouteImport
+      parentRoute: typeof ProjectsProjectIdRoute
+    }
     '/projects/$projectId/approvals': {
       id: '/projects/$projectId/approvals'
       path: '/approvals'
@@ -273,11 +345,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProjectsProjectIdAuditRouteImport
       parentRoute: typeof ProjectsProjectIdRoute
     }
+    '/projects/$projectId/bottlenecks': {
+      id: '/projects/$projectId/bottlenecks'
+      path: '/bottlenecks'
+      fullPath: '/projects/$projectId/bottlenecks'
+      preLoaderRoute: typeof ProjectsProjectIdBottlenecksRouteImport
+      parentRoute: typeof ProjectsProjectIdRoute
+    }
     '/projects/$projectId/draft-risks': {
       id: '/projects/$projectId/draft-risks'
       path: '/draft-risks'
       fullPath: '/projects/$projectId/draft-risks'
       preLoaderRoute: typeof ProjectsProjectIdDraftRisksRouteImport
+      parentRoute: typeof ProjectsProjectIdRoute
+    }
+    '/projects/$projectId/estimates': {
+      id: '/projects/$projectId/estimates'
+      path: '/estimates'
+      fullPath: '/projects/$projectId/estimates'
+      preLoaderRoute: typeof ProjectsProjectIdEstimatesRouteImport
+      parentRoute: typeof ProjectsProjectIdRoute
+    }
+    '/projects/$projectId/milestones': {
+      id: '/projects/$projectId/milestones'
+      path: '/milestones'
+      fullPath: '/projects/$projectId/milestones'
+      preLoaderRoute: typeof ProjectsProjectIdMilestonesRouteImport
       parentRoute: typeof ProjectsProjectIdRoute
     }
     '/projects/$projectId/team': {
@@ -287,24 +380,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProjectsProjectIdTeamRouteImport
       parentRoute: typeof ProjectsProjectIdRoute
     }
+    '/projects/$projectId/unlinked': {
+      id: '/projects/$projectId/unlinked'
+      path: '/unlinked'
+      fullPath: '/projects/$projectId/unlinked'
+      preLoaderRoute: typeof ProjectsProjectIdUnlinkedRouteImport
+      parentRoute: typeof ProjectsProjectIdRoute
+    }
   }
 }
 
 interface ProjectsProjectIdRouteChildren {
+  ProjectsProjectIdActivityRoute: typeof ProjectsProjectIdActivityRoute
   ProjectsProjectIdApprovalsRoute: typeof ProjectsProjectIdApprovalsRoute
   ProjectsProjectIdAssistantRoute: typeof ProjectsProjectIdAssistantRoute
   ProjectsProjectIdAuditRoute: typeof ProjectsProjectIdAuditRoute
+  ProjectsProjectIdBottlenecksRoute: typeof ProjectsProjectIdBottlenecksRoute
   ProjectsProjectIdDraftRisksRoute: typeof ProjectsProjectIdDraftRisksRoute
+  ProjectsProjectIdEstimatesRoute: typeof ProjectsProjectIdEstimatesRoute
+  ProjectsProjectIdMilestonesRoute: typeof ProjectsProjectIdMilestonesRoute
   ProjectsProjectIdTeamRoute: typeof ProjectsProjectIdTeamRoute
+  ProjectsProjectIdUnlinkedRoute: typeof ProjectsProjectIdUnlinkedRoute
   ProjectsProjectIdIndexRoute: typeof ProjectsProjectIdIndexRoute
 }
 
 const ProjectsProjectIdRouteChildren: ProjectsProjectIdRouteChildren = {
+  ProjectsProjectIdActivityRoute: ProjectsProjectIdActivityRoute,
   ProjectsProjectIdApprovalsRoute: ProjectsProjectIdApprovalsRoute,
   ProjectsProjectIdAssistantRoute: ProjectsProjectIdAssistantRoute,
   ProjectsProjectIdAuditRoute: ProjectsProjectIdAuditRoute,
+  ProjectsProjectIdBottlenecksRoute: ProjectsProjectIdBottlenecksRoute,
   ProjectsProjectIdDraftRisksRoute: ProjectsProjectIdDraftRisksRoute,
+  ProjectsProjectIdEstimatesRoute: ProjectsProjectIdEstimatesRoute,
+  ProjectsProjectIdMilestonesRoute: ProjectsProjectIdMilestonesRoute,
   ProjectsProjectIdTeamRoute: ProjectsProjectIdTeamRoute,
+  ProjectsProjectIdUnlinkedRoute: ProjectsProjectIdUnlinkedRoute,
   ProjectsProjectIdIndexRoute: ProjectsProjectIdIndexRoute,
 }
 

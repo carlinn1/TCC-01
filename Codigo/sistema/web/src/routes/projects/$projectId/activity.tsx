@@ -1,0 +1,160 @@
+import { useCallback, useEffect, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { Activity, ExternalLink, GitCommit, GitPullRequest, PlayCircle, RefreshCw, Search, Tag } from "lucide-react";
+import { toast } from "sonner";
+import { EmptyState, PageHeader } from "@/components/common";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { apiRequest, isMockMode } from "@/lib/api-client";
+
+export const Route = createFileRoute("/projects/$projectId/activity")({
+  component: ActivityPage,
+});
+
+type ActivityItem = {
+  id: string;
+  type: "ISSUE" | "PR" | "COMMIT" | "CI";
+  title: string;
+  actor_login: string;
+  task_id?: string;
+  state?: string;
+  html_url?: string;
+  observed_at: string;
+};
+
+const typeLabels: Record<string, string> = {
+  ALL: "Todos",
+  ISSUE: "Issues",
+  PR: "Pull Requests",
+  COMMIT: "Commits",
+  CI: "CI / Actions",
+};
+
+function TypeIcon({ type }: { type: string }) {
+  if (type === "PR") return <GitPullRequest className="h-4 w-4 text-primary" />;
+  if (type === "COMMIT") return <GitCommit className="h-4 w-4 text-success" />;
+  if (type === "CI") return <PlayCircle className="h-4 w-4 text-warning" />;
+  return <Tag className="h-4 w-4 text-muted-foreground" />;
+}
+
+function ActivityPage() {
+  const { projectId } = Route.useParams();
+  const [items, setItems] = useState<ActivityItem[]>([]);
+  const [typeFilter, setTypeFilter] = useState("ALL");
+  const [author, setAuthor] = useState("");
+  const [loading, setLoading] = useState(!isMockMode);
+  const [syncing, setSyncing] = useState(false);
+
+  const loadActivity = useCallback(async () => {
+    if (isMockMode) return;
+    const qs = new URLSearchParams();
+    if (typeFilter !== "ALL") qs.set("type", typeFilter);
+    if (author.trim()) qs.set("author", author.trim());
+    setLoading(true);
+    try {
+      const res = await apiRequest<ActivityItem[]>(`/api/v1/projects/${projectId}/activity?${qs.toString()}`);
+      setItems(Array.isArray(res) ? res : []);
+    } catch {
+      setItems([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId, typeFilter, author]);
+
+  const syncNow = useCallback(async (silent = false) => {
+    if (isMockMode) return;
+    if (!silent) setSyncing(true);
+    try {
+      const res = await apiRequest<{ synced_tasks?: number; synced_prs?: number; synced_commits?: number }>(`/api/v1/projects/${projectId}/github/sync`, { method: "POST" });
+      if (!silent) {
+        toast.success(`Sincronizado: ${res.synced_tasks ?? 0} issues, ${res.synced_prs ?? 0} PRs e ${res.synced_commits ?? 0} commits.`);
+      }
+      await loadActivity();
+    } catch (err) {
+      if (!silent) toast.error(err instanceof Error ? err.message : "Falha ao sincronizar com o GitHub.");
+    } finally {
+      if (!silent) setSyncing(false);
+    }
+  }, [projectId, loadActivity]);
+
+  useEffect(() => {
+    void loadActivity();
+  }, [loadActivity]);
+
+  useEffect(() => {
+    if (isMockMode) return;
+    void syncNow(true);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void syncNow(true);
+    }, 30000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Rastreabilidade"
+        title="Atividade do repositório"
+        description="Linha do tempo de issues, pull requests, commits sanitizados e execuções de CI. A autoria é restrita aos membros deste projeto e nunca é enviada à IA."
+        actions={
+          !isMockMode ? (
+            <Button variant="outline" size="sm" disabled={syncing} onClick={() => void syncNow(false)}>
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+              {syncing ? "Sincronizando…" : "Sincronizar GitHub"}
+            </Button>
+          ) : undefined
+        }
+      />
+
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap gap-1.5 rounded-lg border bg-card p-1">
+          {Object.entries(typeLabels).map(([key, label]) => (
+            <Button key={key} size="sm" variant={typeFilter === key ? "default" : "ghost"} onClick={() => setTypeFilter(key)}>
+              {label}
+            </Button>
+          ))}
+        </div>
+        <div className="relative min-w-56 flex-1 sm:max-w-72">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Input value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="Filtrar por @login..." className="pl-9" />
+        </div>
+      </div>
+
+      <Card>
+        {loading ? (
+          <div className="p-8 text-center text-xs text-muted-foreground">Carregando linha do tempo…</div>
+        ) : items.length === 0 ? (
+          <EmptyState icon={<Activity className="h-5 w-5" />} title="Nenhuma atividade encontrada" description="Sincronize o repositório GitHub ou ajuste os filtros acima para visualizar eventos recentes." />
+        ) : (
+          <div className="divide-y">
+            {items.map((item) => (
+              <div key={item.id} className="flex flex-wrap items-start gap-3 p-4 hover:bg-muted/35">
+                <div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-background">
+                  <TypeIcon type={item.type} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-semibold">{item.type}</span>
+                    {item.state && <span className="rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{item.state}</span>}
+                    <span className="truncate text-sm font-medium">{item.title}</span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+                    {item.actor_login && <span className="font-mono">@{item.actor_login}</span>}
+                    <span>{new Date(item.observed_at).toLocaleString("pt-BR")}</span>
+                  </div>
+                </div>
+                {item.html_url && (
+                  <a href={item.html_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground">
+                    GitHub <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </>
+  );
+}

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { AlertTriangle, Github, RefreshCw, Send, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { AlertTriangle, Github, RefreshCw, Send, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader, RoleBadge, showError } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -71,6 +71,8 @@ function TeamPage() {
   const [inviteRole, setInviteRole] = useState<Role>("DEVELOPER");
   const [submitting, setSubmitting] = useState(false);
   const [pendingChange, setPendingChange] = useState<PendingRoleChange | null>(null);
+  const [pendingRemoval, setPendingRemoval] = useState<ProjectMemberItem | null>(null);
+  const managerCount = members.filter((m) => m.role === "MANAGER").length;
   const id = useId();
 
   const loadData = async () => {
@@ -165,6 +167,23 @@ function TeamPage() {
     }
   };
 
+  const confirmRemoveMember = async () => {
+    if (!pendingRemoval) return;
+    setSubmitting(true);
+    try {
+      await apiRequest(`/api/v1/projects/${projectId}/members/${pendingRemoval.user_id}`, {
+        method: "DELETE",
+      });
+      toast.success(`${pendingRemoval.name || pendingRemoval.email} removido do projeto no Tática.`);
+      setPendingRemoval(null);
+      await loadData();
+    } catch (error) {
+      showError(error);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   if (!project) return null;
 
   return (
@@ -203,14 +222,28 @@ function TeamPage() {
                     </div>
                   </div>
                   {isManager && !isMockMode ? (
-                    <Select value={m.role} disabled={submitting} onValueChange={(v) => requestMemberRoleChange(m.email, m.name || m.email, v as Role)}>
-                      <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="MANAGER">Gestor</SelectItem>
-                        <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
-                        <SelectItem value="AUDITOR">Auditor</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Select value={m.role} disabled={submitting} onValueChange={(v) => requestMemberRoleChange(m.email, m.name || m.email, v as Role)}>
+                        <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="MANAGER">Gestor</SelectItem>
+                          <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
+                          <SelectItem value="AUDITOR">Auditor</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="text-muted-foreground hover:bg-danger-soft hover:text-destructive"
+                        disabled={submitting || (m.role === "MANAGER" && managerCount <= 1)}
+                        title={m.role === "MANAGER" && managerCount <= 1 ? "Não é possível remover o único Gestor do projeto" : `Remover ${m.name || m.email} do Tática`}
+                        aria-label={`Remover ${m.name || m.email}`}
+                        onClick={() => setPendingRemoval(m)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   ) : (
                     <RoleBadge role={m.role} />
                   )}
@@ -301,7 +334,11 @@ function TeamPage() {
                           onClick={() => void handleSendInvite(c.login, effectiveRole)}
                         >
                           <Send className="h-3 w-3" />
-                          {invitingLogin === c.login ? "Enviando…" : lastInvite?.status === "DECLINED" || lastInvite?.status === "PENDING" ? "Reenviar" : "Convidar"}
+                          {(() => {
+                            const hasPrevious = lastInvite?.status === "DECLINED" || lastInvite?.status === "PENDING";
+                            const idleText = hasPrevious ? "Reenviar" : "Convidar";
+                            return invitingLogin === c.login ? "Enviando…" : idleText;
+                          })()}
                         </Button>
                       )}
                       {isManager && !isMockMode ? (
@@ -372,6 +409,29 @@ function TeamPage() {
               onClick={() => void confirmRoleChange()}
             >
               {submitting ? "Aplicando…" : "Confirmar alteração"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pendingRemoval !== null} onOpenChange={(open) => { if (!open && !submitting) setPendingRemoval(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <AlertTriangle className="h-4 w-4 text-destructive" />
+              Remover membro do projeto
+            </DialogTitle>
+            <DialogDescription className="pt-1 text-xs leading-relaxed">
+              Remover <strong className="text-foreground">{pendingRemoval?.name || pendingRemoval?.email}</strong> apenas do Tática? O acesso no GitHub <strong className="text-foreground">não será alterado</strong> e o colaborador poderá ser convidado novamente se permanecer no repositório.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => setPendingRemoval(null)}>
+              Cancelar
+            </Button>
+            <Button type="button" variant="destructive" size="sm" disabled={submitting} onClick={() => void confirmRemoveMember()}>
+              <Trash2 className="h-3.5 w-3.5" />
+              {submitting ? "Removendo…" : "Remover do Tática"}
             </Button>
           </DialogFooter>
         </DialogContent>

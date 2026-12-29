@@ -11,14 +11,35 @@ const (
 )
 
 var (
-	reEmail    = regexp.MustCompile(`(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}`)
-	reURL      = regexp.MustCompile(`(?i)https?://\S+`)
-	reMention  = regexp.MustCompile(`@[a-zA-Z0-9_\-]+`)
-	reJWT      = regexp.MustCompile(`eyJ[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_\-]+`)
-	reHexKey   = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
-	reHTMLTag  = regexp.MustCompile(`<[^>]*>`)
-	reCodeFenc = regexp.MustCompile("```+")
+	reEmail          = regexp.MustCompile(`(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}`)
+	reURL            = regexp.MustCompile(`(?i)https?://\S+`)
+	reMention        = regexp.MustCompile(`@[a-zA-Z0-9_\-]+`)
+	reJWT            = regexp.MustCompile(`eyJ[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_\-]+`)
+	reHexKey         = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
+	reHTMLTag        = regexp.MustCompile(`<[^>]*>`)
+	reCodeFenc       = regexp.MustCompile("```+")
+	reCommitTrailers = regexp.MustCompile(`(?im)^\s*(co-authored-by|signed-off-by|reviewed-by|acked-by)\s*:.*$`)
 )
+
+// SanitizeCommitMessage strips PII trailers (Co-authored-by, Signed-off-by, Reviewed-by, Acked-by)
+// and email addresses before persisting a commit message to github_commits.
+func SanitizeCommitMessage(raw string, maxCodepoints int) string {
+	s := foldFullwidthASCII(raw)
+	// Strip line-anchored trailers BEFORE stripControlAndBidi removes '\n'.
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = reCommitTrailers.ReplaceAllString(s, "")
+	s = reEmail.ReplaceAllString(s, "[EMAIL]")
+	s = reJWT.ReplaceAllString(s, "[TOKEN]")
+	s = reHexKey.ReplaceAllString(s, "[SECRET]")
+	lines := strings.Split(s, "\n")
+	clean := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		if trimmed := strings.TrimSpace(stripControlAndBidi(ln)); trimmed != "" {
+			clean = append(clean, trimmed)
+		}
+	}
+	return truncateRunes(strings.Join(clean, " "), maxCodepoints)
+}
 
 // SanitizeField runs the 5-stage allowlist sanitization pipeline (RNF02, TM-01, GF-01, GF-02).
 func SanitizeField(raw string, maxCodepoints int) string {
