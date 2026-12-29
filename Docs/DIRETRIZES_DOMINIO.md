@@ -28,6 +28,17 @@
 | `issues: reopened` | `IN_PROGRESS` | $c_i = \min(c_i;\, 0{,}50)$; descarta término anterior e recalcula rede. |
 | `check_suite / workflow_run: failure` | Mantém estado | Registra `CI_FAILURE`; $c_i$ inalterado; dispara recálculo e alerta se $\mathrm{IC}_i > 20\%$. |
 
+### Sincronização REST de Status Nativo de Issues e Sub-issues
+
+Na sincronização REST (`/repos/{owner}/{repo}/issues`), o `githubsync` complementa a tabela acima interpretando o campo nativo `status` (`name` e `category`) e `sub_issues_summary` de forma *fail-closed* com o `c_rev` do projeto (faixa válida $[0{,}50;\, 0{,}95]$, padrão $0{,}80$):
+
+- **`Draft` / `Backlog` / `Todo` (`backlog`, `unstarted`):** `TODO` com $c_i = 0{,}0$.
+- **`In progress` (`started` / `doing` / `active`):** `IN_PROGRESS` com $c_i = \max(0{,}25;\, \min(0{,}75;\, r_{\mathrm{trab}}))$, onde $r_{\mathrm{trab}}$ combina checkboxes Markdown e `sub_issues_summary` (`completed` limitado a $[0;\, \text{total}]$ quando $\text{total} > 0$).
+- **`In review` (`review`, `code review`, `qa`, `testing` — precedência sobre `started`):** `IN_REVIEW` com $c_i = \max(r_{\mathrm{trab}};\, c_{\mathrm{rev}})$.
+- **`Not planned` / `Duplicate` / `Cancelled` (precedência sobre `completed`):** `CANCELLED` com $c_i = 0{,}0$.
+- **`Done` (`completed`):** `DONE` com $c_i = 1{,}0$.
+- **Fallback (sem `status` nativo ou rótulo desconhecido):** se a issue estiver fechada, aplica `CANCELLED` (`not_planned`/`duplicate`) ou `DONE`; se aberta, aplica `IN_PROGRESS` com $c_i = \min(0{,}75;\, r_{\mathrm{trab}})$ quando há ao menos um item concluído ou `TODO` ($c_i = 0{,}0$) caso contrário.
+
 ---
 
 ## 3. Catálogo Estático de Governança de IA (*Fail-Closed*)

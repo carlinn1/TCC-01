@@ -1,10 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/carlinn1/tcc-sistema/internal/domain"
+	"github.com/carlinn1/tcc-sistema/internal/githubsync"
 )
 
 func TestGitHubConfigureAntiIDORAndNoSecretLeak(t *testing.T) {
@@ -31,5 +37,67 @@ func TestGitHubConfigureAntiIDORAndNoSecretLeak(t *testing.T) {
 	}
 	if strings.Contains(ok.Body.String(), "ghp_secret_999") {
 		t.Fatalf("secret access_token leaked in response: %s", ok.Body.String())
+	}
+}
+
+func newMockGitHubIssuesServer(t *testing.T, issueJSON *string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/issues"):
+			_, _ = w.Write([]byte(*issueJSON))
+		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+			_, _ = w.Write([]byte(`{"workflow_runs":[]}`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+}
+
+func TestSyncGitHubAllPropagatesCRevAndPreservesCalibratedEstimates(t *testing.T) {
+	srv, _, _ := setupTestServer(t)
+	issuePayload := `[{"number":7,"title":"Status nativo","state":"open","status":{"id":4,"name":"In progress","category":"started"}}]`
+	ghSrv := newMockGitHubIssuesServer(t, &issuePayload)
+	defer ghSrv.Close()
+
+	cli, err := githubsync.NewClient(ghSrv.URL, 0)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	srv.ghSyncer = cli
+	projID := "proj-crev-85"
+	cfg := storedGitHubIntegration{RepoOwner: "carlinn1", RepoName: "TCC-01"}
+	srv.store.mu.Lock()
+	srv.store.projects[projID] = domain.Project{ID: projID, Name: "TCC-01", TargetDays: 20, CRev: 0.85, Lambda: 4.0}
+	srv.store.github[projID] = cfg
+	srv.store.mu.Unlock()
+
+	ctx := context.Background()
+	sc := syncProjectCtx{projectID: projID, cfg: cfg, actorID: "mgr-1"}
+	if _, err := srv.syncGitHubAll(ctx, sc); err != nil {
+		t.Fatalf("initial syncGitHubAll failed: %v", err)
+	}
+	// Calibrate task estimates as a manager would before the issue moves to In review.
+	srv.store.mu.Lock()
+	srv.store.tasks[projID][0].TO = 2
+	srv.store.tasks[projID][0].TM = 3
+	srv.store.tasks[projID][0].TP = 5
+	srv.store.tasks[projID][0].NeedsEstimate = false
+	srv.store.mu.Unlock()
+
+	issuePayload = `[{"number":7,"title":"Status nativo","state":"open","body":"- [x] A\n- [ ] B","status":{"id":5,"name":"In review","category":"started"}}]`
+	if _, err := srv.syncGitHubAll(ctx, sc); err != nil {
+		t.Fatalf("second syncGitHubAll failed: %v", err)
+	}
+
+	srv.store.mu.RLock()
+	got := srv.store.tasks[projID][0]
+	srv.store.mu.RUnlock()
+	if got.Status != domain.StatusInReview || math.Abs(got.ProgressC-0.85) > 1e-9 {
+		t.Fatalf("expected IN_REVIEW/0.85, got %s/%.4f", got.Status, got.ProgressC)
+	}
+	if got.TO != 2 || got.TM != 3 || got.TP != 5 || got.NeedsEstimate {
+		t.Fatalf("calibrated estimates not preserved: TO=%.1f TM=%.1f TP=%.1f NeedsEstimate=%v", got.TO, got.TM, got.TP, got.NeedsEstimate)
 	}
 }

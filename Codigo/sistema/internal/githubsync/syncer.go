@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -18,15 +19,25 @@ import (
 )
 
 const (
-	DefaultGitHubAPIBase = "https://api.github.com"
-	MaxGitHubBodyBytes   = 2 << 20 // 2 MiB
-	DefaultSyncTimeout   = 15 * time.Second
+	DefaultGitHubAPIBase   = "https://api.github.com"
+	MaxGitHubBodyBytes     = 2 << 20 // 2 MiB
+	DefaultSyncTimeout     = 15 * time.Second
+	DefaultInProgressFloor = 0.25
+	MaxWorkProgressRatio   = 0.75
+	MinCRev                = 0.50
+	MaxCRev                = 0.95
 )
 
 var (
-	reSafeSegment = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,100}$`)
-	reCheckedBox  = regexp.MustCompile(`(?m)^\s*[-*]\s*\[[xX]\]`)
-	reUnchecked   = regexp.MustCompile(`(?m)^\s*[-*]\s*\[\s\]`)
+	reSafeSegment         = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,100}$`)
+	reCheckedBox          = regexp.MustCompile(`(?m)^\s*[-*]\s*\[[xX]\]`)
+	reUnchecked           = regexp.MustCompile(`(?m)^\s*[-*]\s*\[\s\]`)
+	cancelledStatusCats   = map[string]struct{}{"canceled": {}, "cancelled": {}}
+	cancelledStatusNames  = map[string]struct{}{"not planned": {}, "duplicate": {}, "cancelled": {}, "canceled": {}}
+	inReviewStatusNames   = map[string]struct{}{"in review": {}, "review": {}, "code review": {}, "qa": {}, "testing": {}}
+	inProgressStatusNames = map[string]struct{}{"in progress": {}, "doing": {}, "active": {}}
+	todoStatusCats        = map[string]struct{}{"backlog": {}, "unstarted": {}}
+	todoStatusNames       = map[string]struct{}{"draft": {}, "backlog": {}, "todo": {}, "to do": {}, "triage": {}, "not started": {}}
 )
 
 // RepoRef identifies a validated GitHub repository (anti-path-traversal CWE-22).
@@ -89,16 +100,30 @@ func validateGitHubBaseURL(raw string) error {
 	return errors.New("github base url must be https://api.github.com (or loopback for tests)")
 }
 
+type ghIssueStatusDTO struct {
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}
+
+type ghSubIssuesSummaryDTO struct {
+	Completed        int     `json:"completed"`
+	Total            int     `json:"total"`
+	PercentCompleted float64 `json:"percent_completed"`
+}
+
 type ghIssueDTO struct {
-	Number      int    `json:"number"`
-	Title       string `json:"title"`
-	State       string `json:"state"`
-	StateReason string `json:"state_reason"`
-	Body        string `json:"body"`
-	HTMLURL     string `json:"html_url"`
-	CreatedAt   *time.Time `json:"created_at"`
-	ClosedAt    *time.Time `json:"closed_at"`
-	PullRequest *struct {
+	Number           int                    `json:"number"`
+	Title            string                 `json:"title"`
+	State            string                 `json:"state"`
+	StateReason      string                 `json:"state_reason"`
+	Body             string                 `json:"body"`
+	HTMLURL          string                 `json:"html_url"`
+	CreatedAt        *time.Time             `json:"created_at"`
+	ClosedAt         *time.Time             `json:"closed_at"`
+	Status           *ghIssueStatusDTO      `json:"status"`
+	SubIssuesSummary *ghSubIssuesSummaryDTO `json:"sub_issues_summary"`
+	PullRequest      *struct {
 		URL string `json:"url"`
 	} `json:"pull_request"`
 	User struct {
@@ -120,6 +145,7 @@ type FetchParams struct {
 	ProjectID string
 	Repo      RepoRef
 	Token     string
+	CRev      float64
 }
 
 // HTTPError carries structured status and rate-limit metadata from GitHub REST responses.
@@ -201,7 +227,7 @@ func (c *Client) FetchTasksWithETag(ctx context.Context, p FetchParams, etag str
 	if err != nil {
 		return nil, "", false, err
 	}
-	tasks, err := mapIssuesToTasks(p.ProjectID, raw)
+	tasks, err := mapIssuesToTasks(p.ProjectID, p.CRev, raw)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -228,7 +254,7 @@ func deterministicTaskUUID(projectID string, issueNum int) string {
 		sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
-func mapIssuesToTasks(projectID string, raw []byte) ([]domain.Task, error) {
+func mapIssuesToTasks(projectID string, cRev float64, raw []byte) ([]domain.Task, error) {
 	var issues []ghIssueDTO
 	if err := json.Unmarshal(raw, &issues); err != nil {
 		return nil, err
@@ -239,62 +265,123 @@ func mapIssuesToTasks(projectID string, raw []byte) ([]domain.Task, error) {
 		if iss.PullRequest != nil {
 			continue
 		}
-		status, prog := deriveStatusAndProgress(iss)
-		labels := make([]string, 0, len(iss.Labels))
-		for _, lb := range iss.Labels {
-			if lb.Name != "" {
-				labels = append(labels, lb.Name)
-			}
-		}
-		assignees := make([]string, 0, len(iss.Assignees))
-		for _, a := range iss.Assignees {
-			if a.Login != "" {
-				assignees = append(assignees, a.Login)
-			}
-		}
-		milestone := ""
-		if iss.Milestone != nil {
-			milestone = iss.Milestone.Title
-		}
-		out = append(out, domain.Task{
-			ID:             deterministicTaskUUID(projectID, iss.Number),
-			ProjectID:      projectID,
-			ExternalKey:    fmt.Sprintf("#%d", iss.Number),
-			TitleSanitized: domain.TruncateCodepoints(strings.TrimSpace(iss.Title), domain.MaxTitleCodepoints),
-			TO:             1.0,
-			TM:             2.0,
-			TP:             4.0,
-			ProgressC:      prog,
-			Status:         status,
-			NeedsEstimate:  true,
-			Labels:         labels,
-			Milestone:      milestone,
-			OpenedByLogin:  iss.User.Login,
-			Assignees:      assignees,
-			GitHubURL:      iss.HTMLURL,
-			OpenedAt:       iss.CreatedAt,
-			ClosedAt:       iss.ClosedAt,
-		})
+		out = append(out, mapIssueToTask(projectID, cRev, iss))
 	}
 	return out, nil
 }
 
-func deriveStatusAndProgress(iss ghIssueDTO) (domain.TaskStatus, float64) {
-	if iss.State == "closed" {
-		if iss.StateReason == "not_planned" || iss.StateReason == "duplicate" {
+func mapIssueToTask(projectID string, cRev float64, iss ghIssueDTO) domain.Task {
+	status, prog := deriveStatusAndProgress(iss, cRev)
+	labels := make([]string, 0, len(iss.Labels))
+	for _, lb := range iss.Labels {
+		if lb.Name != "" {
+			labels = append(labels, lb.Name)
+		}
+	}
+	assignees := make([]string, 0, len(iss.Assignees))
+	for _, a := range iss.Assignees {
+		if a.Login != "" {
+			assignees = append(assignees, a.Login)
+		}
+	}
+	milestone := ""
+	if iss.Milestone != nil {
+		milestone = iss.Milestone.Title
+	}
+	return domain.Task{
+		ID:             deterministicTaskUUID(projectID, iss.Number),
+		ProjectID:      projectID,
+		ExternalKey:    fmt.Sprintf("#%d", iss.Number),
+		TitleSanitized: domain.TruncateCodepoints(strings.TrimSpace(iss.Title), domain.MaxTitleCodepoints),
+		TO:             1.0,
+		TM:             2.0,
+		TP:             4.0,
+		ProgressC:      prog,
+		Status:         status,
+		NeedsEstimate:  true,
+		Labels:         labels,
+		Milestone:      milestone,
+		OpenedByLogin:  iss.User.Login,
+		Assignees:      assignees,
+		GitHubURL:      iss.HTMLURL,
+		OpenedAt:       iss.CreatedAt,
+		ClosedAt:       iss.ClosedAt,
+	}
+}
+
+func normalizeCRev(cRev float64) float64 {
+	if !(cRev >= MinCRev && cRev <= MaxCRev) {
+		return domain.DefaultCRev
+	}
+	return cRev
+}
+
+func computeWorkProgress(iss ghIssueDTO) (float64, int) {
+	done := len(reCheckedBox.FindAllString(iss.Body, -1))
+	total := done + len(reUnchecked.FindAllString(iss.Body, -1))
+	if iss.SubIssuesSummary != nil && iss.SubIssuesSummary.Total > 0 {
+		subDone := iss.SubIssuesSummary.Completed
+		if subDone < 0 {
+			subDone = 0
+		} else if subDone > iss.SubIssuesSummary.Total {
+			subDone = iss.SubIssuesSummary.Total
+		}
+		done += subDone
+		total += iss.SubIssuesSummary.Total
+	}
+	if total == 0 {
+		return 0.0, 0
+	}
+	ratio := float64(done) / float64(total)
+	if ratio > MaxWorkProgressRatio {
+		ratio = MaxWorkProgressRatio
+	}
+	return ratio, done
+}
+
+func hasStatusKey(m map[string]struct{}, key string) bool {
+	_, ok := m[key]
+	return ok
+}
+
+func mapNativeStatus(st *ghIssueStatusDTO, workRatio, cRev float64) (domain.TaskStatus, float64, bool) {
+	if st == nil {
+		return "", 0, false
+	}
+	cat := strings.ToLower(strings.TrimSpace(st.Category))
+	name := strings.ToLower(strings.TrimSpace(st.Name))
+	switch {
+	case hasStatusKey(cancelledStatusCats, cat) || hasStatusKey(cancelledStatusNames, name):
+		return domain.StatusCancelled, 0.0, true
+	case cat == "completed" || name == "done":
+		return domain.StatusDone, 1.0, true
+	case hasStatusKey(inReviewStatusNames, name):
+		return domain.StatusInReview, math.Max(workRatio, cRev), true
+	case cat == "started" || hasStatusKey(inProgressStatusNames, name):
+		return domain.StatusInProgress, math.Max(DefaultInProgressFloor, workRatio), true
+	case hasStatusKey(todoStatusCats, cat) || hasStatusKey(todoStatusNames, name):
+		return domain.StatusTodo, 0.0, true
+	default:
+		return "", 0, false
+	}
+}
+
+func deriveStatusAndProgress(iss ghIssueDTO, cRev float64) (domain.TaskStatus, float64) {
+	state := strings.ToLower(strings.TrimSpace(iss.State))
+	reason := strings.ToLower(strings.TrimSpace(iss.StateReason))
+	if state == "closed" {
+		if reason == "not_planned" || reason == "duplicate" {
 			return domain.StatusCancelled, 0.0
 		}
 		return domain.StatusDone, 1.0
 	}
-	checked := len(reCheckedBox.FindAllString(iss.Body, -1))
-	unchecked := len(reUnchecked.FindAllString(iss.Body, -1))
-	total := checked + unchecked
-	if total == 0 {
-		return domain.StatusTodo, 0.0
+	effCRev := normalizeCRev(cRev)
+	workRatio, done := computeWorkProgress(iss)
+	if st, prog, ok := mapNativeStatus(iss.Status, workRatio, effCRev); ok {
+		return st, prog
 	}
-	ratio := float64(checked) / float64(total)
-	if ratio > 0.75 {
-		ratio = 0.75
+	if done > 0 {
+		return domain.StatusInProgress, workRatio
 	}
-	return domain.StatusInProgress, ratio
+	return domain.StatusTodo, 0.0
 }

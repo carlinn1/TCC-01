@@ -279,10 +279,47 @@ func (s *Server) syncCIRuns(ctx context.Context, ghParams githubsync.FetchParams
 	return len(ciPage.Items)
 }
 
+type projectByIDGetter interface {
+	GetProject(ctx context.Context, projectID string) (domain.Project, error)
+}
+
+func isValidProjectCRev(cRev float64) bool {
+	return cRev >= githubsync.MinCRev && cRev <= githubsync.MaxCRev
+}
+
+func (s *Server) resolveProjectCRev(ctx context.Context, projectID string) float64 {
+	if s.pg != nil {
+		if pg, ok := s.pg.(projectByIDGetter); ok {
+			if p, err := pg.GetProject(ctx, projectID); err == nil && isValidProjectCRev(p.CRev) {
+				return p.CRev
+			}
+		}
+		if rf, ok := s.pg.(activeRepoFinder); ok {
+			if rec, err := s.pg.GetGitHubIntegration(ctx, projectID); err == nil && rec.RepoOwner != "" && rec.RepoName != "" {
+				if p, pErr := rf.FindActiveProjectByRepo(ctx, rec.RepoOwner, rec.RepoName); pErr == nil && p.ID == projectID && isValidProjectCRev(p.CRev) {
+					return p.CRev
+				}
+			}
+		}
+	}
+	s.store.mu.RLock()
+	p, ok := s.store.projects[projectID]
+	s.store.mu.RUnlock()
+	if ok && isValidProjectCRev(p.CRev) {
+		return p.CRev
+	}
+	return domain.DefaultCRev
+}
+
 func (s *Server) syncGitHubAll(ctx context.Context, sc syncProjectCtx) (githubSyncSummary, error) {
 	token, _ := s.sealer.Decrypt(sc.cfg.AccessTokenEnc)
 	repoKey := sc.cfg.RepoOwner + "/" + sc.cfg.RepoName
-	ghParams := githubsync.FetchParams{ProjectID: sc.projectID, Repo: githubsync.RepoRef{Owner: sc.cfg.RepoOwner, Name: sc.cfg.RepoName}, Token: token}
+	ghParams := githubsync.FetchParams{
+		ProjectID: sc.projectID,
+		Repo:      githubsync.RepoRef{Owner: sc.cfg.RepoOwner, Name: sc.cfg.RepoName},
+		Token:     token,
+		CRev:      s.resolveProjectCRev(ctx, sc.projectID),
+	}
 	prevETag := ""
 	if s.autoSync != nil {
 		prevETag = s.autoSync.GetETag(sc.projectID, repoKey, "issues")
