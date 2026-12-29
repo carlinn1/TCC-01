@@ -49,6 +49,11 @@ UPDATE project_notifications
    SET status = $2,
        responded_at = $3
  WHERE id = $1`
+
+	sqlDeleteNotification = `
+DELETE FROM project_notifications
+ WHERE id = $1
+   AND recipient_id = $2`
 )
 
 // UpsertNotification persists a project invitation in PostgreSQL 16.
@@ -80,6 +85,12 @@ func (r *PostgresRepository) ListNotificationsByProject(ctx context.Context, pro
 // UpdateNotificationStatus updates the status and response timestamp of a notification.
 func (r *PostgresRepository) UpdateNotificationStatus(ctx context.Context, id, status string, respondedAt time.Time) error {
 	_, err := r.db.ExecContext(ctx, sqlUpdateNotificationStatus, id, status, respondedAt)
+	return err
+}
+
+// DeleteNotification removes a notification owned by recipientID (anti-IDOR).
+func (r *PostgresRepository) DeleteNotification(ctx context.Context, id, recipientID string) error {
+	_, err := r.db.ExecContext(ctx, sqlDeleteNotification, id, recipientID)
 	return err
 }
 

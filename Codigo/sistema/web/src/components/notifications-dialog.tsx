@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Bell, Check, ClipboardCheck, Github, X } from "lucide-react";
+import { Bell, Check, ClipboardCheck, Github, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { RoleBadge, showError } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
@@ -80,6 +80,20 @@ export function NotificationsBell({ proposalCount = 0, projectId }: { proposalCo
     }
   };
 
+  const deleteNotification = async (item: NotificationItem) => {
+    setBusyId(item.id);
+    try {
+      await apiRequest(`/api/v1/notifications/${item.id}`, { method: "DELETE" });
+      setItems((prev) => prev.filter((n) => n.id !== item.id));
+      if (item.status === "PENDING") setPendingCount((c) => Math.max(0, c - 1));
+      toast.success("Notificação removida.");
+    } catch (error) {
+      showError(error);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const totalBadge = pendingCount + proposalCount;
 
   return (
@@ -145,7 +159,21 @@ export function NotificationsBell({ proposalCount = 0, projectId }: { proposalCo
                         <strong className="text-foreground">{item.invited_by_name}</strong> convidou você para participar deste projeto.
                       </p>
                     </div>
-                    <RoleBadge role={item.role} />
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <RoleBadge role={item.role} />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="h-7 w-7 text-muted-foreground hover:bg-danger-soft hover:text-destructive"
+                        disabled={busyId === item.id}
+                        aria-label="Apagar notificação"
+                        title="Apagar notificação"
+                        onClick={() => void deleteNotification(item)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </div>
 
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">

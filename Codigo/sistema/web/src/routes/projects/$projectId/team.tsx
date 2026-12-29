@@ -1,6 +1,7 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
-import { createFileRoute } from "@tanstack/react-router";
-import { AlertTriangle, Github, RefreshCw, Send, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
+import { useEffect, useId, useState, type ChangeEvent, type FormEvent } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { AlertTriangle, Crown, Github, ImagePlus, LogOut, RefreshCw, Send, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
+import { LogoMark } from "@/components/logo";
 import { toast } from "sonner";
 import { PageHeader, RoleBadge, showError } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ interface ProjectMemberItem {
   email: string;
   role: Role;
   github_username?: string;
+  is_repo_owner?: boolean;
 }
 
 interface GitHubCollaboratorItem {
@@ -59,7 +61,8 @@ const ROLE_LABELS: Record<Role, string> = {
 
 function TeamPage() {
   const { projectId } = Route.useParams();
-  const { state, session } = useDemo();
+  const navigate = useNavigate();
+  const { state, session, refreshProjects, leaveProject } = useDemo();
   const project = state.projects.find((p) => p.id === projectId);
   const isManager = (project?.userRole ?? session?.role) === "MANAGER";
   const [members, setMembers] = useState<ProjectMemberItem[]>([]);
@@ -68,11 +71,15 @@ function TeamPage() {
   const [invitingLogin, setInvitingLogin] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<Role>("DEVELOPER");
+  const [inviteRole, setInviteRole] = useState<Role>("AUDITOR");
   const [submitting, setSubmitting] = useState(false);
   const [pendingChange, setPendingChange] = useState<PendingRoleChange | null>(null);
   const [pendingRemoval, setPendingRemoval] = useState<ProjectMemberItem | null>(null);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [uploadingIcon, setUploadingIcon] = useState(false);
   const managerCount = members.filter((m) => m.role === "MANAGER").length;
+  const currentMember = members.find((m) => m.email.toLowerCase() === (session?.email ?? "").toLowerCase());
+  const canLeaveCurrentProject = !isMockMode && currentMember !== undefined && !currentMember.is_repo_owner && !(currentMember.role === "MANAGER" && managerCount <= 1);
   const id = useId();
 
   const loadData = async () => {
@@ -103,16 +110,83 @@ function TeamPage() {
 
   const handleInvite = async (event: FormEvent) => {
     event.preventDefault();
-    if (!inviteEmail.trim()) return;
+    const raw = inviteEmail.trim();
+    if (!raw) return;
     setSubmitting(true);
     try {
-      await apiRequest(`/api/v1/projects/${projectId}/members`, {
+      const isEmail = raw.includes("@") && !raw.startsWith("@");
+      const payload = isEmail
+        ? { email: raw, role: inviteRole }
+        : { github_username: raw.replace(/^@/, ""), role: inviteRole };
+      await apiRequest(`/api/v1/projects/${projectId}/invites`, {
         method: "POST",
-        body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
+        body: JSON.stringify(payload),
       });
-      toast.success(`Papel ${inviteRole} atribuído para ${inviteEmail.trim()}.`);
+      toast.success(`Convite enviado para ${raw} como ${ROLE_LABELS[inviteRole]}.`);
       setInviteEmail("");
       await loadData();
+    } catch (error) {
+      showError(error);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleProjectIconUpload = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      toast.error("Use uma imagem PNG, JPEG ou WebP.");
+      return;
+    }
+    if (file.size > 1024 * 1024) {
+      toast.error("A imagem deve ter no máximo 1 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      if (typeof reader.result !== "string") return;
+      setUploadingIcon(true);
+      try {
+        await apiRequest(`/api/v1/projects/${projectId}/icon`, {
+          method: "PATCH",
+          body: JSON.stringify({ icon_data_url: reader.result }),
+        });
+        await refreshProjects();
+        toast.success("Imagem do projeto salva no banco de dados.");
+      } catch (error) {
+        showError(error);
+      } finally {
+        setUploadingIcon(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const resetProjectIcon = async () => {
+    setUploadingIcon(true);
+    try {
+      await apiRequest(`/api/v1/projects/${projectId}/icon`, {
+        method: "PATCH",
+        body: JSON.stringify({ icon_data_url: "" }),
+      });
+      await refreshProjects();
+      toast.success("Ícone padrão do Tática restaurado.");
+    } catch (error) {
+      showError(error);
+    } finally {
+      setUploadingIcon(false);
+    }
+  };
+
+  const confirmLeave = async () => {
+    setSubmitting(true);
+    try {
+      await leaveProject(projectId);
+      setLeaveOpen(false);
+      toast.success("Você saiu do projeto no Tática.");
+      void navigate({ to: "/projects" });
     } catch (error) {
       showError(error);
     } finally {
@@ -193,12 +267,47 @@ function TeamPage() {
         title="Equipe & Colaboradores GitHub"
         description={`Papéis por projeto derivados do repositório ${project.repository}.`}
         actions={
-          <Button variant="outline" size="sm" disabled={loading} onClick={() => void loadData()}>
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Atualizar
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canLeaveCurrentProject && (
+              <Button variant="outline" size="sm" className="text-destructive hover:bg-danger-soft hover:text-destructive" onClick={() => setLeaveOpen(true)}>
+                <LogOut className="h-3.5 w-3.5" />
+                Sair do projeto
+              </Button>
+            )}
+            <Button variant="outline" size="sm" disabled={loading} onClick={() => void loadData()}>
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              Atualizar
+            </Button>
+          </div>
         }
       />
+
+      {isManager && !isMockMode && (
+        <section className="mb-5 flex flex-wrap items-center gap-4 rounded-xl border bg-card p-5">
+          {project.iconDataUrl ? (
+            <img src={project.iconDataUrl} alt={project.name} className="h-14 w-14 shrink-0 rounded-full border object-cover" />
+          ) : (
+            <div className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-full border bg-muted/40">
+              <LogoMark className="h-10 w-10" />
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-semibold">{project.name}</div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border bg-background px-3 text-xs font-medium hover:bg-muted">
+                <ImagePlus className="h-3.5 w-3.5" />
+                {uploadingIcon ? "Salvando…" : "Alterar imagem (PNG/JPEG/WebP ≤ 1 MB)"}
+                <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={uploadingIcon} onChange={handleProjectIconUpload} />
+              </label>
+              {project.iconDataUrl && (
+                <Button type="button" variant="ghost" size="sm" disabled={uploadingIcon} onClick={() => void resetProjectIcon()}>
+                  Remover imagem
+                </Button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-2">
         <section className="rounded-xl border bg-card p-5">
@@ -215,7 +324,15 @@ function TeamPage() {
               {members.map((m) => (
                 <div key={m.user_id} className="flex items-center justify-between gap-3 rounded-lg border bg-background p-3">
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold">{m.name}</div>
+                    <div className="flex items-center gap-1.5 truncate text-xs font-semibold">
+                      <span className="truncate">{m.name}</span>
+                      {m.is_repo_owner && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 font-mono text-[9px] font-semibold text-warning">
+                          <Crown className="h-2.5 w-2.5" />
+                          Dono
+                        </span>
+                      )}
+                    </div>
                     <div className="truncate text-[11px] text-muted-foreground">
                       {m.email}
                       {m.github_username ? ` · @${m.github_username}` : ""}
@@ -223,7 +340,7 @@ function TeamPage() {
                   </div>
                   {isManager && !isMockMode ? (
                     <div className="flex shrink-0 items-center gap-2">
-                      <Select value={m.role} disabled={submitting} onValueChange={(v) => requestMemberRoleChange(m.email, m.name || m.email, v as Role)}>
+                      <Select value={m.role} disabled={submitting || (Boolean(m.is_repo_owner) && m.email.toLowerCase() !== (session?.email ?? "").toLowerCase())} onValueChange={(v) => requestMemberRoleChange(m.email, m.name || m.email, v as Role)}>
                         <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="MANAGER">Gestor</SelectItem>
@@ -236,8 +353,8 @@ function TeamPage() {
                         variant="ghost"
                         size="icon-sm"
                         className="text-muted-foreground hover:bg-danger-soft hover:text-destructive"
-                        disabled={submitting || (m.role === "MANAGER" && managerCount <= 1)}
-                        title={m.role === "MANAGER" && managerCount <= 1 ? "Não é possível remover o único Gestor do projeto" : `Remover ${m.name || m.email} do Tática`}
+                        disabled={submitting || Boolean(m.is_repo_owner) || (m.role === "MANAGER" && managerCount <= 1)}
+                        title={m.is_repo_owner ? "O dono do repositório só pode ser removido transferindo a posse no GitHub" : m.role === "MANAGER" && managerCount <= 1 ? "Não é possível remover o único Gestor do projeto" : `Remover ${m.name || m.email} do Tática`}
                         aria-label={`Remover ${m.name || m.email}`}
                         onClick={() => setPendingRemoval(m)}
                       >
@@ -256,15 +373,18 @@ function TeamPage() {
             <form onSubmit={handleInvite} className="mt-5 space-y-3 border-t pt-4">
               <div className="flex items-center gap-1.5 text-xs font-semibold">
                 <UserPlus className="h-3.5 w-3.5 text-primary" />
-                Definir ou convidar membro pelo e-mail
+                Convidar usuário do Tática (@login ou e-mail)
               </div>
+              <p className="text-[11px] leading-4 text-muted-foreground">
+                Para acompanhar como <strong>Auditor</strong> (ex.: professor/banca), não é necessário ter acesso no repositório GitHub.
+              </p>
               <div className="grid gap-2 sm:grid-cols-[1fr_140px]">
                 <div>
-                  <Label htmlFor={`${id}-email`} className="sr-only">E-mail</Label>
+                  <Label htmlFor={`${id}-email`} className="sr-only">@login ou e-mail</Label>
                   <Input
                     id={`${id}-email`}
-                    type="email"
-                    placeholder="colaborador@dominio.com"
+                    type="text"
+                    placeholder="@paulocerqr ou email@dominio.com"
                     value={inviteEmail}
                     onChange={(e) => setInviteEmail(e.target.value)}
                     required
@@ -274,16 +394,18 @@ function TeamPage() {
                 <Select value={inviteRole} onValueChange={(v) => setInviteRole(v as Role)}>
                   <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="MANAGER">Gestor</SelectItem>
-                    <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
                     <SelectItem value="AUDITOR">Auditor</SelectItem>
+                    <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
+                    <SelectItem value="MANAGER">Gestor</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <Button type="submit" size="sm" disabled={submitting}>
-                <ShieldCheck className="h-3.5 w-3.5" />
-                {submitting ? "Salvando…" : "Salvar papel no projeto"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="submit" size="sm" disabled={submitting}>
+                  <Send className="h-3.5 w-3.5" />
+                  {submitting ? "Enviando…" : "Enviar convite"}
+                </Button>
+              </div>
             </form>
           )}
         </section>
@@ -432,6 +554,29 @@ function TeamPage() {
             <Button type="button" variant="destructive" size="sm" disabled={submitting} onClick={() => void confirmRemoveMember()}>
               <Trash2 className="h-3.5 w-3.5" />
               {submitting ? "Removendo…" : "Remover do Tática"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={leaveOpen} onOpenChange={(open) => { if (!open && !submitting) setLeaveOpen(false); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <LogOut className="h-4 w-4 text-destructive" />
+              Sair do projeto
+            </DialogTitle>
+            <DialogDescription className="pt-1 text-xs leading-relaxed">
+              Tem certeza que deseja sair de <strong className="text-foreground">{project.name}</strong>? Você sairá <strong className="text-foreground">apenas do Tática</strong> — seu acesso no repositório GitHub não será alterado.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => setLeaveOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="button" variant="destructive" size="sm" disabled={submitting} onClick={() => void confirmLeave()}>
+              <LogOut className="h-3.5 w-3.5" />
+              {submitting ? "Saindo…" : "Confirmar saída"}
             </Button>
           </DialogFooter>
         </DialogContent>

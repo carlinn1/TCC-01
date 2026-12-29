@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FolderKanban, LogOut, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
+import { LogoMark } from "@/components/logo";
 import { PageHeader, PermissionHint, ProposalStatusBadge, showError } from "@/components/common";
 import { NewProjectDialog } from "@/components/project-dialogs";
 import { Button } from "@/components/ui/button";
@@ -89,7 +90,7 @@ function ProjectsPage() {
             <div key={project.id} className="group relative rounded-xl border bg-card p-5 shadow-xs transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md">
               <Link to="/projects/$projectId" params={{ projectId: project.id }} className="block">
               <div className="flex items-start justify-between gap-4 pr-10">
-                <div className="flex min-w-0 items-center gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-accent font-mono text-[10px] font-bold text-accent-foreground">{project.code}</div><div className="min-w-0"><h2 className="truncate text-base font-semibold tracking-[-0.02em] group-hover:text-primary">{project.name}</h2><p className="mt-1 truncate text-xs text-muted-foreground">{project.description}</p></div></div>
+                <div className="flex min-w-0 items-center gap-3">{project.iconDataUrl ? <img src={project.iconDataUrl} alt={project.name} className="h-11 w-11 shrink-0 rounded-xl object-cover" /> : <LogoMark className="h-11 w-11 shrink-0" />}<div className="min-w-0"><h2 className="truncate text-base font-semibold tracking-[-0.02em] group-hover:text-primary">{project.name}</h2><p className="mt-1 truncate text-xs text-muted-foreground">{project.description}</p></div></div>
                 <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary" />
               </div>
               <div className="my-5 grid grid-cols-[1fr_auto] items-end gap-4 rounded-lg bg-secondary/45 p-4">

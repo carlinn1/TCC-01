@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { Activity, ExternalLink, GitCommit, GitPullRequest, PlayCircle, RefreshCw, Search, Tag } from "lucide-react";
 import { toast } from "sonner";
@@ -42,25 +42,32 @@ function ActivityPage() {
   const { projectId } = Route.useParams();
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [typeFilter, setTypeFilter] = useState("ALL");
-  const [author, setAuthor] = useState("");
+  const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(!isMockMode);
   const [syncing, setSyncing] = useState(false);
 
-  const loadActivity = useCallback(async () => {
+  // GF-02: keep active filters in a ref so background polling never resets them (stale closure fix).
+  const filtersRef = useRef({ typeFilter: "ALL", query: "" });
+  filtersRef.current = { typeFilter, query };
+  const reqSeqRef = useRef(0);
+
+  const loadActivity = useCallback(async (override?: { typeFilter: string; query: string }) => {
     if (isMockMode) return;
+    const active = override ?? filtersRef.current;
     const qs = new URLSearchParams();
-    if (typeFilter !== "ALL") qs.set("type", typeFilter);
-    if (author.trim()) qs.set("author", author.trim());
+    if (active.typeFilter !== "ALL") qs.set("type", active.typeFilter);
+    if (active.query.trim()) qs.set("q", active.query.trim());
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const res = await apiRequest<ActivityItem[]>(`/api/v1/projects/${projectId}/activity?${qs.toString()}`);
-      setItems(Array.isArray(res) ? res : []);
+      if (seq === reqSeqRef.current) setItems(Array.isArray(res) ? res : []);
     } catch {
-      setItems([]);
+      if (seq === reqSeqRef.current) setItems([]);
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
-  }, [projectId, typeFilter, author]);
+  }, [projectId]);
 
   const syncNow = useCallback(async (silent = false) => {
     if (isMockMode) return;
@@ -70,7 +77,7 @@ function ActivityPage() {
       if (!silent) {
         toast.success(`Sincronizado: ${res.synced_tasks ?? 0} issues, ${res.synced_prs ?? 0} PRs e ${res.synced_commits ?? 0} commits.`);
       }
-      await loadActivity();
+      await loadActivity(filtersRef.current);
     } catch (err) {
       if (!silent) toast.error(err instanceof Error ? err.message : "Falha ao sincronizar com o GitHub.");
     } finally {
@@ -79,8 +86,8 @@ function ActivityPage() {
   }, [projectId, loadActivity]);
 
   useEffect(() => {
-    void loadActivity();
-  }, [loadActivity]);
+    void loadActivity({ typeFilter, query });
+  }, [typeFilter, query, loadActivity]);
 
   useEffect(() => {
     if (isMockMode) return;
@@ -118,7 +125,7 @@ function ActivityPage() {
         </div>
         <div className="relative min-w-56 flex-1 sm:max-w-72">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="Filtrar por @login..." className="pl-9" />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por título, @login ou status…" className="pl-9" />
         </div>
       </div>
 

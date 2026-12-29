@@ -24,6 +24,7 @@ export interface ApiProject {
   lambda: number;
   role?: Role | undefined;
   repository?: string | undefined;
+  icon_data_url?: string | undefined;
 }
 
 interface ApiTask {
@@ -135,6 +136,7 @@ export function mapApiProjectToProject(p: ApiProject): Project {
     syncStatus: "SYNCED",
     scenario: null,
     userRole: p.role,
+    iconDataUrl: p.icon_data_url || undefined,
   };
 }
 

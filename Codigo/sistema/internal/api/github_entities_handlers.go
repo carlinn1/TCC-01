@@ -92,14 +92,19 @@ func (s *Server) collectActivityItems(ctx context.Context, projectID string) []A
 	return items
 }
 
-func filterActivityItems(items []ActivityItem, typeFilter, authorFilter string) []ActivityItem {
+func filterActivityItems(items []ActivityItem, typeFilter, queryFilter string) []ActivityItem {
 	out := make([]ActivityItem, 0, len(items))
 	for _, it := range items {
 		if typeFilter != "" && typeFilter != "ALL" && it.Type != typeFilter {
 			continue
 		}
-		if authorFilter != "" && !strings.Contains(strings.ToLower(it.ActorLogin), authorFilter) {
-			continue
+		if queryFilter != "" {
+			matchLogin := strings.Contains(strings.ToLower(it.ActorLogin), queryFilter)
+			matchTitle := strings.Contains(strings.ToLower(it.Title), queryFilter)
+			matchState := strings.Contains(strings.ToLower(it.State), queryFilter)
+			if !matchLogin && !matchTitle && !matchState {
+				continue
+			}
 		}
 		out = append(out, it)
 	}
@@ -115,8 +120,8 @@ func (s *Server) handleListActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	items := s.collectActivityItems(r.Context(), projectID)
 	tf := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("type")))
-	af := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("author")))
-	writeJSON(w, http.StatusOK, filterActivityItems(items, tf, af))
+	qf := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	writeJSON(w, http.StatusOK, filterActivityItems(items, tf, qf))
 }
 
 func (s *Server) handleListUnlinked(w http.ResponseWriter, r *http.Request) {

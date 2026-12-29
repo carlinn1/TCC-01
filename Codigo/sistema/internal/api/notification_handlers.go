@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -286,6 +287,7 @@ func (s *Server) findNotificationByID(ctx context.Context, userID, notifID strin
 
 type sendProjectInviteReq struct {
 	GitHubUsername string    `json:"github_username"`
+	Email          string    `json:"email"`
 	Role           auth.Role `json:"role"`
 }
 
@@ -307,18 +309,42 @@ func (s *Server) projectDisplayMeta(projectID string) (string, string) {
 	return projName, repo
 }
 
-func (s *Server) parseSendInviteReq(w http.ResponseWriter, r *http.Request) (string, auth.Role, bool) {
+func (s *Server) parseSendInviteReq(w http.ResponseWriter, r *http.Request) (string, string, auth.Role, bool) {
 	var req sendProjectInviteReq
 	if err := decodeStrictJSON(w, r, MaxRequestBodyBytes, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid invite payload")
-		return "", "", false
+		return "", "", "", false
 	}
-	login, err := auth.ValidateGitHubUsername(req.GitHubUsername)
-	if err != nil || login == "" || !isValidRole(req.Role) {
-		writeErr(w, http.StatusBadRequest, "invalid github_username or role")
-		return "", "", false
+	if !isValidRole(req.Role) {
+		writeErr(w, http.StatusBadRequest, "invalid role")
+		return "", "", "", false
 	}
-	return login, req.Role, true
+	emailRaw := strings.TrimSpace(req.Email)
+	loginRaw := strings.TrimPrefix(strings.TrimSpace(req.GitHubUsername), "@")
+	if emailRaw != "" {
+		email, err := auth.NormalizeEmail(emailRaw)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return "", "", "", false
+		}
+		return "", email, req.Role, true
+	}
+	login, err := auth.ValidateGitHubUsername(loginRaw)
+	if err != nil || login == "" {
+		writeErr(w, http.StatusBadRequest, "invalid github_username or email")
+		return "", "", "", false
+	}
+	return login, "", req.Role, true
+}
+
+func (s *Server) findInviteTarget(ctx context.Context, login, email string) (storage.UserRecord, bool) {
+	if email != "" {
+		if u, err := s.users.GetUserByEmail(ctx, email); err == nil {
+			return u, true
+		}
+		return storage.UserRecord{}, false
+	}
+	return s.findUserByGitHubUsername(ctx, login)
 }
 
 func (s *Server) handleSendProjectInvite(w http.ResponseWriter, r *http.Request) {
@@ -328,18 +354,26 @@ func (s *Server) handleSendProjectInvite(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusForbidden, "only project MANAGER can invite collaborators")
 		return
 	}
-	login, reqRole, ok := s.parseSendInviteReq(w, r)
+	login, email, reqRole, ok := s.parseSendInviteReq(w, r)
 	if !ok {
 		return
 	}
-	if err := s.verifyGitHubCollaboratorForInvite(r.Context(), ghInviteVerify{projectID: projectID, inviterID: claims.Sub, targetLogin: login}); err != nil {
-		writeErr(w, http.StatusForbidden, err.Error())
+	target, found := s.findInviteTarget(r.Context(), login, email)
+	if !found {
+		writeErr(w, http.StatusNotFound, "user not found on Tática yet; ask them to log in first")
 		return
 	}
-	target, found := s.findUserByGitHubUsername(r.Context(), login)
-	if !found {
-		writeErr(w, http.StatusNotFound, "user with this github_username has not logged in to Tática yet")
-		return
+	// GF-04 / GF-05: AUDITOR may follow the project inside Tática without GitHub access (e.g., professor/EPS).
+	// DEVELOPER and MANAGER strictly require GitHub repository collaborator verification.
+	if reqRole != auth.RoleAuditor {
+		checkLogin := login
+		if checkLogin == "" {
+			checkLogin = target.GitHubUsername
+		}
+		if err := s.verifyGitHubCollaboratorForInvite(r.Context(), ghInviteVerify{projectID: projectID, inviterID: claims.Sub, targetLogin: checkLogin}); err != nil {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
 	}
 	inviter, err := s.users.GetUserByID(r.Context(), claims.Sub)
 	if err != nil {
@@ -348,8 +382,46 @@ func (s *Server) handleSendProjectInvite(w http.ResponseWriter, r *http.Request)
 	}
 	projName, repo := s.projectDisplayMeta(projectID)
 	notif := s.createOrRefreshInvite(r.Context(), inviteRequest{projectID: projectID, projectName: projName, repository: repo, recipient: target, inviter: inviter, role: reqRole})
-	s.appendAuditEvent(projectID, claims.Sub, "INVITE_SENT", fmt.Sprintf(`{"notification_id":"%s","github_username":"%s","role":"%s"}`, notif.ID, login, reqRole))
+	identifier := target.GitHubUsername
+	if identifier == "" {
+		identifier = target.Email
+	}
+	auditMeta, _ := json.Marshal(map[string]any{"notification_id": notif.ID, "target": identifier, "role": reqRole})
+	s.appendAuditEvent(projectID, claims.Sub, "INVITE_SENT", string(auditMeta))
 	writeJSON(w, http.StatusCreated, notif)
+}
+
+type notificationDeleter interface {
+	DeleteNotification(ctx context.Context, id, recipientID string) error
+}
+
+func (s *Server) handleDeleteNotification(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	notifID := r.PathValue("notificationID")
+	n, found := s.findNotificationByID(r.Context(), claims.Sub, notifID)
+	if !found {
+		writeErr(w, http.StatusNotFound, "notification not found")
+		return
+	}
+	if n.RecipientID != claims.Sub {
+		writeErr(w, http.StatusForbidden, "cannot delete another user's notification")
+		return
+	}
+	if del, ok := s.users.(notificationDeleter); ok {
+		if err := del.DeleteNotification(r.Context(), notifID, claims.Sub); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to delete notification")
+			return
+		}
+	}
+	s.store.mu.Lock()
+	for i := range s.store.notifications {
+		if s.store.notifications[i].ID == notifID && s.store.notifications[i].RecipientID == claims.Sub {
+			s.store.notifications = append(s.store.notifications[:i], s.store.notifications[i+1:]...)
+			break
+		}
+	}
+	s.store.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": notifID})
 }
 
 func (s *Server) loadProjectInvitesSnapshot(ctx context.Context, projectID string) []ProjectNotification {

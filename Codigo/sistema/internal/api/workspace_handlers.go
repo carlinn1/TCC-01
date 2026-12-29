@@ -3,12 +3,68 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/carlinn1/tcc-sistema/internal/audit"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
+
+type projectIconPersister interface {
+	UpdateProjectIcon(ctx context.Context, projectID, iconDataURL string) error
+}
+
+const maxProjectIconBodyBytes = 2 << 20 // 2 MiB to accommodate 1 MiB binary base64 data URL (GF-07)
+
+func (s *Server) isRepoOwner(ctx context.Context, projectID, userID string) bool {
+	cfg, ok := s.projectGitHubConfig(ctx, projectID)
+	if !ok || strings.TrimSpace(cfg.RepoOwner) == "" {
+		return false
+	}
+	u, err := s.users.GetUserByID(ctx, userID)
+	if err != nil || strings.TrimSpace(u.GitHubUsername) == "" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(u.GitHubUsername), strings.TrimSpace(cfg.RepoOwner))
+}
+
+func (s *Server) handleUpdateProjectIcon(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	if role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err != nil || role != auth.RoleManager {
+		writeErr(w, http.StatusForbidden, "only project MANAGER can update project icon")
+		return
+	}
+	var req struct {
+		IconDataURL string `json:"icon_data_url"`
+	}
+	if err := decodeStrictJSON(w, r, maxProjectIconBodyBytes, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid project icon payload")
+		return
+	}
+	icon := strings.TrimSpace(req.IconDataURL)
+	if icon != "" {
+		if err := auth.ValidateAvatarDataURL(icon); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if p, ok := s.pg.(projectIconPersister); ok {
+		if err := p.UpdateProjectIcon(r.Context(), projectID, icon); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to persist project icon")
+			return
+		}
+	}
+	s.store.mu.Lock()
+	if proj, ok := s.store.projects[projectID]; ok {
+		proj.IconDataURL = icon
+		s.store.projects[projectID] = proj
+	}
+	s.store.mu.Unlock()
+	s.appendAuditEvent(projectID, claims.Sub, "PROJECT_ICON_UPDATED", `{"has_icon":`+map[bool]string{true: "true", false: "false"}[icon != ""]+`}`)
+	writeJSON(w, http.StatusOK, map[string]any{"project_id": projectID, "icon_data_url": icon})
+}
 
 type projectListItem struct {
 	domain.Project
@@ -137,6 +193,8 @@ func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	targetUserID := r.PathValue("userID")
 	claims, _ := auth.ClaimsFromContext(r.Context())
+	// Check repo ownership BEFORE acquiring s.store.mu.Lock() to avoid RLock-under-Lock deadlock.
+	targetIsOwner := s.isRepoOwner(r.Context(), projectID, targetUserID)
 	s.store.mu.Lock()
 	callerRole, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
 	if err != nil || callerRole != auth.RoleManager {
@@ -148,6 +206,11 @@ func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 	if tErr != nil {
 		s.store.mu.Unlock()
 		writeErr(w, http.StatusNotFound, "member not found in this project")
+		return
+	}
+	if targetIsOwner && claims.Sub != targetUserID {
+		s.store.mu.Unlock()
+		writeErr(w, http.StatusForbidden, "cannot remove the GitHub repository owner; ownership can only be transferred on GitHub")
 		return
 	}
 	if code, msg := s.checkNotLastManager(r.Context(), projectID, targetRole); code != 0 {

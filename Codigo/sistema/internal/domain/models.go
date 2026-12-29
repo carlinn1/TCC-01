@@ -31,6 +31,7 @@ type Project struct {
 	BaselineVersion int64   `json:"baseline_version"`
 	CRev            float64 `json:"c_rev"`
 	Lambda          float64 `json:"lambda"`
+	IconDataURL     string  `json:"icon_data_url,omitempty"`
 }
 
 // Task represents a WBS activity with three-point PERT estimates.

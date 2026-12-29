@@ -56,6 +56,7 @@ export interface Project {
   syncStatus: "SYNCED" | "SYNCING" | "ERROR";
   scenario: Scenario | null;
   userRole?: Role | undefined;
+  iconDataUrl?: string | undefined;
 }
 
 export interface ActiveRisk {

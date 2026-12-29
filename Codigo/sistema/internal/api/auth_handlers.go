@@ -218,7 +218,17 @@ func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "failed to list members")
 		return
 	}
-	writeJSON(w, http.StatusOK, members)
+	type memberResp struct {
+		storage.ProjectMember
+		IsRepoOwner bool `json:"is_repo_owner"`
+	}
+	cfg, hasGH := s.projectGitHubConfig(r.Context(), projectID)
+	out := make([]memberResp, 0, len(members))
+	for _, m := range members {
+		owner := hasGH && cfg.RepoOwner != "" && m.GitHubUsername != "" && strings.EqualFold(m.GitHubUsername, cfg.RepoOwner)
+		out = append(out, memberResp{ProjectMember: m, IsRepoOwner: owner})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleInviteMember(w http.ResponseWriter, r *http.Request) {
@@ -291,6 +301,10 @@ func (s *Server) handleInviteMember(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		writeErr(w, http.StatusBadRequest, "email or github_username is required")
+		return
+	}
+	if req.Role != auth.RoleManager && s.isRepoOwner(r.Context(), projectID, target.ID) && claims.Sub != target.ID {
+		writeErr(w, http.StatusForbidden, "cannot demote the GitHub repository owner; ownership can only be transferred on GitHub")
 		return
 	}
 	if req.Role != auth.RoleManager {

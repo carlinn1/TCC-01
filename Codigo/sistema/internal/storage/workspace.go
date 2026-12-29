@@ -100,7 +100,7 @@ SELECT project_id, repo_owner, repo_name, access_token_enc, webhook_secret_enc, 
  WHERE project_id = $1`
 
 	sqlListProjectsByUser = `
-SELECT p.id, p.name, p.target_days, p.state_version, p.baseline_version, p.c_rev, p.lambda
+SELECT p.id, p.name, p.target_days, p.state_version, p.baseline_version, p.c_rev, p.lambda, COALESCE(p.icon_data_url, '')
   FROM projects p
   JOIN project_members pm ON pm.project_id = p.id
  WHERE pm.user_id = $1
@@ -143,7 +143,7 @@ func (r *PostgresRepository) ListProjectsByUser(ctx context.Context, userID stri
 	out := make([]domain.Project, 0)
 	for rows.Next() {
 		var p domain.Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.TargetDays, &p.StateVersion, &p.BaselineVersion, &p.CRev, &p.Lambda); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.TargetDays, &p.StateVersion, &p.BaselineVersion, &p.CRev, &p.Lambda, &p.IconDataURL); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -154,6 +154,12 @@ func (r *PostgresRepository) ListProjectsByUser(ctx context.Context, userID stri
 // ArchiveProject soft-deletes a project so immutable audit_logs (ON DELETE RESTRICT) remain intact.
 func (r *PostgresRepository) ArchiveProject(ctx context.Context, projectID string) error {
 	_, err := r.db.ExecContext(ctx, sqlArchiveProject, projectID)
+	return err
+}
+
+// UpdateProjectIcon updates only icon_data_url without overwriting other project fields (GF-08).
+func (r *PostgresRepository) UpdateProjectIcon(ctx context.Context, projectID, iconDataURL string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE projects SET icon_data_url = $2 WHERE id = $1`, projectID, iconDataURL)
 	return err
 }
 

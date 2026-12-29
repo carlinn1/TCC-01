@@ -78,8 +78,12 @@ function SidebarContent({ projectId, onNavigate }: { projectId?: string | undefi
             <div className="mb-2 px-3 text-[9px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Projeto selecionado</div>
             <div className="mb-3 rounded-lg border bg-card p-3">
               <div className="flex items-center gap-2">
-                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent font-mono text-[9px] font-bold text-accent-foreground">{project.code}</span>
-                <div className="min-w-0"><div className="truncate text-xs font-semibold">{project.name}</div><div className="mt-0.5 font-mono text-[9px] text-muted-foreground">state v{project.stateVersion} · base v{project.baselineVersion}</div></div>
+                {project.iconDataUrl ? (
+                  <img src={project.iconDataUrl} alt={project.name} className="h-7 w-7 shrink-0 rounded-md object-cover" />
+                ) : (
+                  <LogoMark className="h-7 w-7 shrink-0" />
+                )}
+                <div className="min-w-0"><div className="truncate text-xs font-semibold">{project.name}</div></div>
               </div>
             </div>
             <ProjectNavigation projectId={project.id} onNavigate={onNavigate} />
