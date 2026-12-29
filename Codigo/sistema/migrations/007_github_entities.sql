@@ -24,17 +24,59 @@ WHERE t.external_key LIKE '#%'
     SELECT 1
     FROM audit_logs al
     WHERE al.project_id = t.project_id
-      AND al.action IN ('TASK_UPDATED', 'UPDATE_TASK', 'TASK_ESTIMATED')
-      AND al.payload_summary LIKE '%' || t.id || '%'
+      AND al.action_type IN ('TASK_UPDATED', 'UPDATE_TASK', 'TASK_ESTIMATED')
+      AND al.payload_canonical LIKE '%' || t.id::text || '%'
   );
 
 -- 2. Partial flag on simulation_scenarios (keep previews out of Previsto x Real)
 ALTER TABLE simulation_scenarios
   ADD COLUMN IF NOT EXISTS is_partial BOOLEAN NOT NULL DEFAULT FALSE;
 
--- 3. Prevent duplicate active import of the same (repo_owner, repo_name)
-CREATE UNIQUE INDEX IF NOT EXISTS idx_project_github_unique_repo_ci
-  ON project_github_integrations (LOWER(repo_owner), LOWER(repo_name));
+-- 3. Keep archived links and reserve repository names for active projects only.
+-- A partial index can only refer to columns on the integration table.
+ALTER TABLE project_github_integrations
+  ADD COLUMN IF NOT EXISTS project_is_active BOOLEAN NOT NULL DEFAULT TRUE;
+
+UPDATE project_github_integrations i
+SET project_is_active = p.archived_at IS NULL
+FROM projects p
+WHERE p.id = i.project_id
+  AND i.project_is_active IS DISTINCT FROM (p.archived_at IS NULL);
+
+CREATE OR REPLACE FUNCTION set_github_integration_project_activity()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  -- Serialize link creation with changes to the project's archive state.
+  SELECT p.archived_at IS NULL INTO NEW.project_is_active
+  FROM projects p WHERE p.id = NEW.project_id FOR SHARE;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER github_integration_set_project_activity
+BEFORE INSERT OR UPDATE OF project_id ON project_github_integrations
+FOR EACH ROW EXECUTE FUNCTION set_github_integration_project_activity();
+
+CREATE OR REPLACE FUNCTION propagate_github_integration_project_activity()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE project_github_integrations
+  SET project_is_active = NEW.archived_at IS NULL
+  WHERE project_id = NEW.id;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER github_integration_propagate_project_activity
+AFTER UPDATE OF archived_at ON projects
+FOR EACH ROW
+WHEN ((OLD.archived_at IS NULL) IS DISTINCT FROM (NEW.archived_at IS NULL))
+EXECUTE FUNCTION propagate_github_integration_project_activity();
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_project_github_unique_active_repo_ci
+  ON project_github_integrations (LOWER(repo_owner), LOWER(repo_name))
+  WHERE project_is_active;
+DROP INDEX IF EXISTS idx_project_github_unique_repo_ci;
 
 -- 4. Pull Requests (authorship isolated to project members only; never sent to AI)
 CREATE TABLE IF NOT EXISTS github_pull_requests (
