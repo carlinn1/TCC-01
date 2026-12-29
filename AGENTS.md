@@ -2,9 +2,9 @@
 
 ## 1. Identidade do Projeto
 
-- **Projeto:** `TCC-01` — **Tática** (*Gêmeo Digital Governado* para engenharia de software, UnB/FCTE).
-- **Arquitetura Conceitual:** *Sombra Digital* na taxonomia de Kritzinger — sincronização unidirecional **real → virtual** (GitHub/Jira → `core-pm`), com **zero escrita automática** no GitHub ou repositórios externos.
-- **Escopo:** PoC estocástica em Go ([Codigo/poc-engine/](Codigo/poc-engine/)) e serviços integrados + frontend do MVP ([Codigo/sistema/](Codigo/sistema/)), regidos por pesquisa científica reproduzível (DSRM).
+- **Projeto:** `TCC-01` — **Tática** (*Gêmeo Digital Governado*, UnB/FCTE).
+- **Arquitetura:** *Sombra Digital* (Kritzinger) — sincronização **real → virtual** (GitHub/Jira → `core-pm`), **zero escrita automática** externa.
+- **Escopo:** PoC em Go ([Codigo/poc-engine/](Codigo/poc-engine/)) e sistema integrado/MVP ([Codigo/sistema/](Codigo/sistema/)), sob DSRM.
 
 ## 2. Documentação Canônica (Fonte Única da Verdade)
 
@@ -40,7 +40,7 @@ Consulte as fontes abaixo antes de propor ou implementar alterações (*Link, Do
 - **Auditoria Imutável (`RNF03`/CA2):** `UPDATE`/`DELETE` revogados + `pg_advisory_xact_lock` + cadeia SHA-256 + âncoras Ed25519 ([Docs/ARCHITECTURE.md](Docs/ARCHITECTURE.md)).
 - **Motor Matemático e Ciência:** `Mix64`/`SplitMix64` + Kahan (`RNF08`), cobertura `>= 80%` e mediana `< 500 ms` (`C8`/`RNF06(i)`), fonte única de números (`C2`/`C6`), política `DEC-2` (Llama-3 `temperature=0.0` exclusivo na Metodologia/`E10`; Gemini apenas adaptador operacional no MVP) e isolamento Overleaf de [Docs/monografia/](Docs/monografia/) (zero `.md`/`.txt`) ([CONSTRAINTS.md](CONSTRAINTS.md)).
 
-> Leia [CONSTRAINTS.md](CONSTRAINTS.md) antes de alterar código. Nunca enfraqueça suas regras ou gates para fazer uma alteração passar.
+> Leia [CONSTRAINTS.md](CONSTRAINTS.md) antes de alterar código; nunca enfraqueça seus gates.
 
 ## 5. Integração com o Aegis Harness
 

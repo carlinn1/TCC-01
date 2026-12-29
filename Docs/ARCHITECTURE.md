@@ -36,28 +36,41 @@ flowchart LR
 
 ---
 
-## 3. Esquema Relacional (PostgreSQL 16 — 14 Tabelas)
+## 3. Esquema Relacional (PostgreSQL 16 — 19 Tabelas / 8 Migrações `001..008`)
 
 | Camada | Tabela | Chaves & Invariantes Críticos |
 | :--- | :--- | :--- |
-| **Planejamento** | `projects` | PK `id` (UUID); `target_days > 0`, `state_version >= 1` monotônico, `baseline_version`, `c_rev` $\in [0{,}5; 0{,}95]$ (padrão `0.80`), `lambda > 0` (`4.0`). |
-| **Planejamento** | `tasks` | PK `id`, FK `project_id`; `external_key`, `title_sanitized` ($\le 120$), `CHECK (0 < t_o <= t_m <= t_p)`, `progress_c` $\in [0,1]$, `status` (`TODO`, `IN_PROGRESS`, `IN_REVIEW`, `DONE`, `CANCELLED`). |
+| **Planejamento** | `projects` | PK `id` (UUID); `target_days > 0`, `state_version >= 1` monotônico, `baseline_version`, `c_rev` $\in [0{,}5; 0{,}95]$ (`0.80`), `lambda > 0` (`4.0`), `icon_data_url` ($\le 2$ MiB, anti-SVG/XSS, `008`) e *soft delete* (`deleted_at`, `deleted_by`, `005`). |
+| **Planejamento** | `tasks` | PK `id`, FK `project_id`; `external_key`, `title_sanitized` ($\le 120$), `CHECK (0 < t_o <= t_m <= t_p)`, `needs_estimate` (`007`), `progress_c` $\in [0,1]$, `status` (`TODO`, `IN_PROGRESS`, `IN_REVIEW`, `DONE`, `CANCELLED`). |
 | **Planejamento** | `dependencies` | PK `(pred_id, succ_id)`; `CHECK (pred_id <> succ_id)`; aciclicidade validada por ordenação topológica antes do `COMMIT`. |
 | **Planejamento** | `risks` | PK `id`, FK `task_id`; `prob_p` $\in [0,1]$, `impact_days >= 0`, `is_active`, `evidence_event_id` (FK opcional). |
 | **Governança IA** | `draft_risks` | PK `id`, FKs `project_id`, `task_id`; `base_state_version`, `status` (`DRAFT`, `PROMOTED`, `EXPIRED`, `REJECTED`); cota máx. 3 ativos por `state_version`; peso zero no simulador. |
 | **Simulação** | `simulation_jobs` | PK `id`, FK `project_id`; fila `FOR UPDATE SKIP LOCKED`, `base_state_version`, `seed`, `iterations` (`10000`), `status` (`QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`). |
-| **Simulação** | `simulation_scenarios` | PK `id`, FKs `job_id`, `project_id`; `scenario_label` (`BASELINE`, `WHAT_IF`), `base_state_version`, `is_stale`, métricas ($T_{\mathrm{CPM}}, \bar{F}, P_{50}, P_{85}, P_{95}$), `crit_indices` (`JSONB`), deltas CRN. |
+| **Simulação** | `simulation_scenarios` | PK `id`, FKs `job_id`, `project_id`; `scenario_label` (`BASELINE`, `WHAT_IF`), `base_state_version`, `is_stale`, `is_partial` (`007`), métricas ($T_{\mathrm{CPM}}, \bar{F}, P_{50}, P_{85}, P_{95}$), `crit_indices` (`JSONB`), deltas CRN. |
 | **Governança IA** | `ai_proposals` | PK `id`, FK `scenario_id`; `action_type`, `category` (`1` ou `2`), `base_state_version`, `proposed_diff` (`JSONB`), `raw_rationale_unverified`, `verifier_passed`, `status` (`PENDING_APPROVAL`, `APPROVED`, `REJECTED`, `STALE`, `EXPIRED`). |
 | **Rastreabilidade** | `project_events` | PK `id`, FKs `project_id`, `task_id`; `delivery_id` (`UNIQUE`), `event_type`, `payload_meta` (`JSONB` sem PII), `observed_at`. |
 | **Auditoria** | `audit_logs` | PK `id` (`BIGSERIAL`), FK `project_id`; `prev_hash`, `hash` (SHA-256), `UNIQUE (project_id, prev_hash)`; `UPDATE`/`DELETE` revogados + trigger `BEFORE INSERT` com `pg_advisory_xact_lock(project_id)`. |
 | **Auditoria** | `audit_anchors` | PK `anchor_id`, FK `log_id`; `head_hash`, `anchored_at`, `auth_scheme` (`ED25519`), `signature`, `external_uri`. |
-| **Identidade (MVP)** | `users` | PK `id` (UUID); `email` (`UNIQUE`), `password_hash` (`bcrypt`), `full_name`, `role` global mínimo (`AUDITOR`), `avatar_data_url` (PNG/JPEG/WebP ≤ 1 MB), vínculos OAuth 2.0 `github_id`, `github_username`, `github_token_enc` (AES-256-GCM) e `google_sub` (`004_oauth_and_github_connections.sql`). |
-| **Identidade (MVP)** | `project_members` | PK `(project_id, user_id)`; `role` por projeto (`MANAGER`, `DEVELOPER`, `AUDITOR`) derivado do repositório GitHub ou atribuído pelo Gestor com trava *Last-Manager* e isolamento anti-IDOR. |
-| **Integração (MVP)** | `project_github_integrations` | PK `project_id`; `repo_owner`, `repo_name`, `access_token_enc` e `webhook_secret_enc` (AES-256-GCM, `NIST SP 800-38D`), `sync_status` e sincronização idempotente via UUID v5 (`RFC 4122`). |
+| **Identidade (MVP)** | `users` | PK `id` (UUID); `email` (`UNIQUE`), `password_hash` (`bcrypt`), `full_name`, `role` global mínimo (`AUDITOR`), `avatar_data_url` ($\le 1$ MB), vínculos OAuth 2.0 `github_id`, `github_username`, `github_token_enc` (AES-256-GCM) e `google_sub` (`004`). |
+| **Identidade (MVP)** | `project_members` | PK `(project_id, user_id)`; `role` por projeto (`MANAGER`, `DEVELOPER`, `AUDITOR`) derivado do GitHub ou atribuído pelo Gestor com trava *Last-Manager*, isolamento anti-IDOR e proteção imutável do titular do repositório (`is_repo_owner`). |
+| **Integração (MVP)** | `project_github_integrations` | PK `project_id`; `repo_owner`, `repo_name` (índice parcial único em projetos ativos), `access_token_enc` e `webhook_secret_enc` (AES-256-GCM), `sync_status` e sincronização idempotente UUID v5 (`RFC 4122`). |
+| **Notificações** | `project_notifications` | PK `id` (UUID), FKs `project_id`, `recipient_id` (`006`); convites governados (`invited_role`, `status`), leitura/resposta/exclusão restritas a `recipient_id` (anti-IDOR). |
+| **Fluxo GitHub** | `github_pull_requests` | PK `id`, `UNIQUE (project_id, number)` (`007`); `title`, `state`, `author_login`, `reviewers` (`JSONB`), `merged_by_login`, `linked_issue_number`, FK opcional `task_id` (visível apenas a membros do projeto). |
+| **Fluxo GitHub** | `github_commits` | PK `(project_id, sha)` (`007`); `message_sanitized` (sem *trailers* pessoais/e-mails), `author_login`, `branch`, `committed_at`, FK opcional `task_id`. |
+| **Fluxo GitHub** | `ci_runs` | PK `id`, `UNIQUE (project_id, run_id, attempt)` (`007`); `workflow_name`, `conclusion`, `attempt`, `started_at`, `completed_at`, `html_url`. |
+| **Fluxo GitHub** | `github_sync_cursors` | PK `(project_id, resource)` (`007`); cotas primárias e cursores de paginação por recurso da API REST do GitHub. |
 
 ---
 
-## 4. Estrutura Implementada em `Codigo/sistema/`
+## 4. Auto-Sync Adaptativo do GitHub e Leitura Interna Segura (`#35`, `#36`)
+
+- **Máquina de estados sob demanda (`internal/api/github_autosync.go`):** projetos ociosos ficam em `IDLE` (`0 req/h`). Acessos reais de membros autenticados (excluindo polling `?background=1` e `GET /github/sync-status`) acordam o scheduler em goroutine assíncrona controlada por semáforo global (`MaxConcurrent = 4`, cancelável via `SIGTERM`). O intervalo inicia em `30 s`, escalona sem mudanças para `5 min` $\rightarrow$ `10 min` (teto), reinicia para `30 s` ao detectar mudanças e retorna a `IDLE` após `30 min` sem acesso real.
+- **Requisições condicionais e resiliência:** envia `If-None-Match` (`ETag` por projeto/endpoint, limpo em troca de repositório) aproveitando `304 Not Modified` sem descontar da cota primária (com fallback SHA-256). Separa `403`/`429` de *rate limit* (`BACKOFF` até o reset) de falhas `401`/`403` de autenticação (`PAUSED_AUTH` após 3 falhas com `last_error` sanitizado). Sync manual (`POST /github/sync`) é restrito a `MANAGER`, retorna `202 Accepted` se `inFlight` e aplica cooldown de `10 s` (`429`).
+- **Leitura interna formatada (`internal/githubsync/detail.go` + `SafeMarkdown`):** `GET /activity/detail` retorna Markdown sanitizado (truncamento de *patch* em 400 linhas, remoção de comentários HTML, *trailers* pessoais, e-mails e JWTs) renderizado em React puro sem `dangerouslySetInnerHTML`.
+
+---
+
+## 5. Estrutura Implementada em `Codigo/sistema/`
 
 ```text
 Codigo/sistema/
@@ -65,7 +78,7 @@ Codigo/sistema/
 ├── Dockerfile.core-pm          # Build multi-stage non-root (Go 1.24 → Alpine 3.21)
 ├── Dockerfile.sim-worker       # Build multi-stage non-root (Go 1.24 → Alpine 3.21)
 ├── Dockerfile.ai-agent         # Build multi-stage non-root isolado (sem drivers SQL)
-├── migrations/                 # SQL das 14 tabelas (001–004), OAuth 2.0, triggers SHA-256 e roles
+├── migrations/                 # SQL das 19 tabelas (001–008), OAuth 2.0, soft delete, notificações, fluxo GitHub e ícone
 ├── cmd/
 │   ├── core-pm/                # Core PM Service (API REST, OAuth 2.0/JWT/RBAC, Webhooks, Fail-Closed)
 │   ├── sim-worker/             # Simulation Worker (SKIP LOCKED + motor Monte Carlo)

@@ -7,7 +7,7 @@
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](Codigo/poc-engine/go.mod)
 [![Python Version](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](Codigo/scripts/extract_dataset.py)
 [![LaTeX](https://img.shields.io/badge/Monografia-abnTeX2%20%7C%20Overleaf-008080?style=flat-square&logo=overleaf&logoColor=white)](Docs/monografia/Main.tex)
-[![Tests](https://img.shields.io/badge/PoC%20Tests-PASS%20(91.7%25%20cov)-008C4F?style=flat-square)](#como-executar-a-poc-e-os-testes)
+[![Tests](https://img.shields.io/badge/PoC%20Tests-PASS%20(94.2%25%20cov)-008C4F?style=flat-square)](#como-executar-a-poc-e-os-testes)
 [![UnB FCTE](https://img.shields.io/badge/UnB%20%7C%20FCTE-TCC%201%20(2026)-1D4B7C?style=flat-square)](Docs/monografia/Main.tex)
 
 [Visão Geral](#visão-geral) •
@@ -154,7 +154,7 @@ python Codigo/checks/check_latex.py
 | [`Codigo/poc-engine/random.go`](Codigo/poc-engine/random.go) | `Mix64`, `DeriveIterationSeed`, `DeriveEntitySeedFromKey`, `SampleGamma`, `SamplePERTBeta`, `ComputeKSBetaFit` | Derivação de sementes, Marsaglia-Tsang, CDF Beta (Lentz) e teste KS ($10^6$ + 100 seeds) |
 | [`Codigo/poc-engine/cpm.go`](Codigo/poc-engine/cpm.go) | `TopologicalSort`, `CompileGraph`, `FastCPM`, `CalculateExpectedDurationWithLambda` | Ordenação $\mathcal{O}(\lvert V\rvert+\lvert E\rvert)$ e CPM parametrizado por $\lambda$ |
 | [`Codigo/poc-engine/simulator.go`](Codigo/poc-engine/simulator.go) | `RunMonteCarlo`, `ComputeCRNDiff` | Orquestrador concorrente livre de *false sharing* e avaliador pareado CRN |
-| [`Codigo/poc-engine/validation_test.go`](Codigo/poc-engine/validation_test.go) | `TestPertBetaKSMultiSeed100`, `TestSplitMix64StreamIndependence`, `TestTCC2ScheduleMonteCarlo` | Suíte completa de validação com `91,7%` de cobertura |
+| [`Codigo/poc-engine/validation_test.go`](Codigo/poc-engine/validation_test.go) | `TestPertBetaKSMultiSeed100`, `TestSplitMix64StreamIndependence`, `TestTCC2ScheduleMonteCarlo` | Suíte completa de validação com `94,2%` de cobertura |
 | [`Codigo/scripts/extract_dataset.py`](Codigo/scripts/extract_dataset.py) | Extração de janelas de *release* via API GitHub + histórico pré-*squash* + vetores itemizados | Inclui `issue_assigned_at`, sensibilidade ao piso `{0,10; 0,25; 0,50}` d.u. e `--verify-local` |
 | [`Codigo/scripts/pilot_backtesting.py`](Codigo/scripts/pilot_backtesting.py) | Demonstração descritiva de parametrização causal em 2 níveis (TCC1) | Exporta `Codigo/data/pilot_backtesting_results.json` e `Docs/monografia/tabelas/tab_piloto_backtesting.tex` |
 | [`Codigo/scripts/power_h1b.py`](Codigo/scripts/power_h1b.py) | Estudo de poder estatístico binomial exato para H1b (TOST / Clopper-Pearson 90%) | Demonstra poder exato de `83,93%` (`[416, 438]`) para $M=500$ vs `0,00%` para $M=200$ (IC 95%) |
@@ -202,7 +202,7 @@ TCC-01/
 │       ├── dataset_backtesting.json     # Snapshot itemizado e pseudonimizado (v2.39.2 a v2.46.0)
 │       ├── pilot_backtesting_results.json
 │       ├── power_h1b_results.json
-│       └── poc_results.json             # Exportado localmente por go run . (gitignored)
+│       └── poc_results.json             # Exportado deterministicamente por go run . (sincronizado com C2)
 ├── Docs/
 │   ├── monografia/                      # Pacote LaTeX 100% isolado e pronto para o Overleaf
 │   │   ├── Main.tex                     # Monografia completa do TCC 1 (abnTeX2, Cap. 1-6 + Apêndices)

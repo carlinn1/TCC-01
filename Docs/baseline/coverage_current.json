@@ -1,8 +1,8 @@
 {
-  "coverage_pct": 91.7,
+  "coverage_pct": 94.2,
   "command": "go test -count=1 -v -cover ./...",
-  "go_version": "go version go1.27.3-X:nodwarf5 linux/amd64",
-  "base_revision": "acfafcefd57e67ec2b1b6c9144a1cc4eb141b9d6",
+  "go_version": "go version go1.27.0 windows/amd64",
+  "base_revision": "544cadaf3c4e4c0ad1b8716cc7ba10da4089a524",
   "working_tree_changes": true,
-  "date": "2026-11-13"
+  "date": "2026-12-29"
 }

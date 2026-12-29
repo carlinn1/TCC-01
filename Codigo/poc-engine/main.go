@@ -667,7 +667,7 @@ func RunAllPoCValidationAndExportToDir(jsonDir, docsDir string, benchRuns int) e
 	}
 	fmt.Printf("Resultados exportados para %s com sucesso.\n", pocJSONPath)
 
-	if err := exportLatexMacrosAndTables(docsDir, resA, resB, resC, resCPrime, crnDiff, ksSingle, ksMulti, reproWorkers["w_1"], benchSuite, tcc2Audit); err != nil {
+	if err := exportLatexMacrosAndTables(docsDir, resA, resB, resC, resCPrime, crnDiff, ksSingle, ksMulti, reproWorkers, benchSuite, tcc2Audit); err != nil {
 		return err
 	}
 	fmt.Println("Macros e tabelas LaTeX exportadas com sucesso.")
@@ -680,7 +680,7 @@ func exportLatexMacrosAndTables(
 	crnDiff *CRNDiffResult,
 	ksSingle []KSTaskResult,
 	ksMulti []KSMultiSeedTaskSummary,
-	reproW1 *MonteCarloResult,
+	reproWorkers map[string]*MonteCarloResult,
 	benchSuite *BenchmarkEnvironmentSuite,
 	tcc2Audit *TCC2AuditSummary,
 ) error {
@@ -918,18 +918,39 @@ func exportLatexMacrosAndTables(
 		return err
 	}
 
-	// 4. tab_reprodutibilidade.tex
+	// 4. tab_reprodutibilidade.tex (separate w_1, w_4, w_16 measurements + dynamic max divergence)
+	reproW1 := reproWorkers["w_1"]
+	reproW4 := reproWorkers["w_4"]
+	reproW16 := reproWorkers["w_16"]
+	maxSpread := func(a, b, c float64) float64 {
+		lo := math.Min(a, math.Min(b, c))
+		hi := math.Max(a, math.Max(b, c))
+		return hi - lo
+	}
+	dMean := maxSpread(reproW1.Mean, reproW4.Mean, reproW16.Mean)
+	dP50 := maxSpread(reproW1.P50, reproW4.P50, reproW16.P50)
+	dP85 := maxSpread(reproW1.P85, reproW4.P85, reproW16.P85)
+	dP95 := maxSpread(reproW1.P95, reproW4.P95, reproW16.P95)
+	dProb := maxSpread(reproW1.ProbTarget, reproW4.ProbTarget, reproW16.ProbTarget)
+	dICT3 := maxSpread(reproW1.CriticalityIndex["T3"], reproW4.CriticalityIndex["T3"], reproW16.CriticalityIndex["T3"])
+
 	reproRows := fmt.Sprintf(`%% Gerado automaticamente por Codigo/poc-engine/main.go
 \providecommand{\tabRowsRepro}{%%
 1 \textit{worker} (sequencial) & $%s$ & $%s$ & $%s$ & $%s$ & $%s\%%$ & $%s\%%$ \\
 4 \textit{workers} (paralelo) & $%s$ & $%s$ & $%s$ & $%s$ & $%s\%%$ & $%s\%%$ \\
 16 \textit{workers} (alta concorrência) & $%s$ & $%s$ & $%s$ & $%s$ & $%s\%%$ & $%s\%%$ \\
-\textbf{Divergência máxima ($\Delta_{\max}$)} & \textbf{0,000000} & \textbf{0,000000} & \textbf{0,000000} & \textbf{0,000000} & \textbf{0,0000\%%} & \textbf{0,0000\%%} \\%%
+\textbf{Divergência máxima ($\Delta_{\max}$)} & \textbf{%s} & \textbf{%s} & \textbf{%s} & \textbf{%s} & \textbf{%s\%%} & \textbf{%s\%%} \\%%
 }
 `,
 		fmtBR(reproW1.Mean, 6), fmtBR(reproW1.P50, 6), fmtBR(reproW1.P85, 6), fmtBR(reproW1.P95, 6), fmtBR(reproW1.ProbTarget, 4), fmtBR(reproW1.CriticalityIndex["T3"], 4),
-		fmtBR(reproW1.Mean, 6), fmtBR(reproW1.P50, 6), fmtBR(reproW1.P85, 6), fmtBR(reproW1.P95, 6), fmtBR(reproW1.ProbTarget, 4), fmtBR(reproW1.CriticalityIndex["T3"], 4),
-		fmtBR(reproW1.Mean, 6), fmtBR(reproW1.P50, 6), fmtBR(reproW1.P85, 6), fmtBR(reproW1.P95, 6), fmtBR(reproW1.ProbTarget, 4), fmtBR(reproW1.CriticalityIndex["T3"], 4),
+		fmtBR(reproW4.Mean, 6), fmtBR(reproW4.P50, 6), fmtBR(reproW4.P85, 6), fmtBR(reproW4.P95, 6), fmtBR(reproW4.ProbTarget, 4), fmtBR(reproW4.CriticalityIndex["T3"], 4),
+		fmtBR(reproW16.Mean, 6), fmtBR(reproW16.P50, 6), fmtBR(reproW16.P85, 6), fmtBR(reproW16.P95, 6), fmtBR(reproW16.ProbTarget, 4), fmtBR(reproW16.CriticalityIndex["T3"], 4),
+		strings.ReplaceAll(fmtBR(dMean, 6), "{,}", ","),
+		strings.ReplaceAll(fmtBR(dP50, 6), "{,}", ","),
+		strings.ReplaceAll(fmtBR(dP85, 6), "{,}", ","),
+		strings.ReplaceAll(fmtBR(dP95, 6), "{,}", ","),
+		strings.ReplaceAll(fmtBR(dProb, 4), "{,}", ","),
+		strings.ReplaceAll(fmtBR(dICT3, 4), "{,}", ","),
 	)
 	if err := os.WriteFile(filepath.Join(dir, "tab_reprodutibilidade.tex"), []byte(reproRows), 0644); err != nil {
 		return err
