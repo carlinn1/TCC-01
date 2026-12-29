@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -13,7 +15,24 @@ import (
 )
 
 type aiAnalyzeReq struct {
-	Mode string `json:"mode"` // "summary" | "draft_risk" | "what_if"
+	Mode     string `json:"mode"` // "summary" | "draft_risk" | "what_if"
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
+	if !s.isProjectMember(r, r.PathValue("projectID")) {
+		writeErr(w, http.StatusForbidden, "not a member of this project")
+		return
+	}
+	defaultLabel := "IA simulada"
+	if _, ok := s.llmClient.(*llm.GeminiClient); ok {
+		defaultLabel = "Gemini 2.5 Flash"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"default_label": defaultLabel,
+		"providers":     s.llmCatalog.Options(),
+	})
 }
 
 func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
@@ -22,20 +41,33 @@ func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
-	if !s.aiLimiter.Allow(projectID) {
-		writeErr(w, http.StatusTooManyRequests, "AI rate limit exceeded (max 6 calls/min per project)")
-		return
-	}
 	var req aiAnalyzeReq
 	if err := decodeStrictJSON(w, r, MaxRequestBodyBytes, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid ai analyze payload")
 		return
 	}
+	client := s.llmClient
+	if req.Provider != "" || req.Model != "" {
+		var err error
+		client, err = s.llmCatalog.Client(req.Provider, req.Model)
+		if err != nil {
+			status := http.StatusBadRequest
+			if err == llm.ErrMissingProviderKey || err == llm.ErrUnavailableModel {
+				status = http.StatusServiceUnavailable
+			}
+			writeErr(w, status, err.Error())
+			return
+		}
+	}
+	if !s.aiLimiter.Allow(projectID) {
+		writeErr(w, http.StatusTooManyRequests, "AI rate limit exceeded (max 6 calls/min per project)")
+		return
+	}
 	prompt := s.buildSanitizedAllowlistPrompt(projectID, req.Mode)
 	sysPrompt := `Return ONLY a single raw JSON object (no markdown, no code fences, no extra keys) matching: {"action_type":"GENERATE_STATUS_SUMMARY","summary_text":"<concise Portuguese tactical analysis <= 240 chars>"}. Allowed action_type values: GENERATE_STATUS_SUMMARY (for mode=summary), CREATE_DRAFT_RISK (for mode=draft_risk), UPDATE_TASK_ESTIMATES (for mode=what_if).`
-	rawResp, err := s.llmClient.GenerateJSON(r.Context(), sysPrompt, prompt)
+	rawResp, err := client.GenerateJSON(r.Context(), sysPrompt, prompt)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "llm upstream unavailable")
+		writeAIProviderError(w, err)
 		return
 	}
 	decision := governance.ClassifyProposal([]byte(rawResp), governance.EvalContext{})
@@ -92,6 +124,42 @@ func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 		"action_type":               parsed.ActionType,
 		"reason":                    decision.Reason,
 	})
+}
+
+func writeAIProviderError(w http.ResponseWriter, err error) {
+	status := http.StatusBadGateway
+	message := "O provedor devolveu uma resposta incompleta ou inválida."
+	var upstream *llm.UpstreamError
+	var networkError net.Error
+	switch {
+	case errors.As(err, &upstream):
+		status, message = aiUpstreamFailure(upstream.Status)
+	case errors.As(err, &networkError) && networkError.Timeout():
+		status = http.StatusGatewayTimeout
+		message = "O modelo excedeu o tempo de resposta. Tente novamente ou selecione um modelo mais rápido."
+	}
+	writeErr(w, status, message)
+}
+
+func aiUpstreamFailure(status int) (int, string) {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return http.StatusBadGateway, "O provedor recusou a credencial ou o acesso a esse modelo."
+	case http.StatusPaymentRequired:
+		return http.StatusBadGateway, "O provedor informou saldo insuficiente ou limite de crédito atingido."
+	case http.StatusNotFound:
+		return http.StatusServiceUnavailable, "O provedor não encontrou um endpoint disponível para este modelo e esta conta."
+	case http.StatusTooManyRequests:
+		return http.StatusTooManyRequests, "O provedor atingiu o limite de uso deste modelo. Aguarde ou selecione outro modelo."
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return http.StatusGatewayTimeout, "O modelo excedeu o tempo de resposta no provedor."
+	case http.StatusServiceUnavailable:
+		return http.StatusServiceUnavailable, "O modelo está temporariamente indisponível no provedor."
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return http.StatusBadGateway, "O provedor recusou o formato ou os parâmetros desta requisição."
+	default:
+		return http.StatusBadGateway, "O provedor não conseguiu concluir a geração."
+	}
 }
 
 func (s *Server) buildSanitizedAllowlistPrompt(projectID, mode string) string {

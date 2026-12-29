@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	DefaultMaxTokens    = 1024
-	DefaultHTTPTimeout  = 30 * time.Second
-	MaxResponseBytes    = 1 << 20
-	MaxCallsPerMinute   = 6
+	DefaultMaxTokens   = 1024
+	DefaultHTTPTimeout = 30 * time.Second
+	MaxResponseBytes   = 1 << 20
+	MaxCallsPerMinute  = 6
 )
 
 // Client is the provider-agnostic LLM interface (Llama-3, Gemini 2.5 Flash, Stub).
@@ -78,10 +78,12 @@ func pruneWindow(ts []time.Time, cutoff time.Time) []time.Time {
 
 // HTTPConfig configures OpenAI-compatible (Llama-3) or Gemini 2.5 Flash clients.
 type HTTPConfig struct {
-	BaseURL string
-	APIKey  string
-	Model   string
-	Timeout time.Duration
+	BaseURL         string
+	APIKey          string
+	Model           string
+	Timeout         time.Duration
+	MaxTokens       int
+	DisableThinking bool
 }
 
 func newHardenedHTTPClient(timeout time.Duration) *http.Client {
@@ -115,6 +117,15 @@ func validateBaseURL(raw string) error {
 	return errors.New("llm base url must use https (or loopback http for local Ollama/tests)")
 }
 
+// UpstreamError reports a provider failure without including the upstream body.
+type UpstreamError struct {
+	Status int
+}
+
+func (e *UpstreamError) Error() string {
+	return fmt.Sprintf("llm upstream status %d", e.Status)
+}
+
 // OpenAICompatClient targets Llama-3 (Ollama/vLLM/OpenAI-compatible) at temperature=0.0.
 type OpenAICompatClient struct {
 	cfg    HTTPConfig
@@ -129,33 +140,55 @@ func NewOpenAICompatClient(cfg HTTPConfig) (*OpenAICompatClient, error) {
 	if cfg.Model == "" {
 		cfg.Model = "llama3"
 	}
+	if cfg.MaxTokens <= 0 {
+		cfg.MaxTokens = DefaultMaxTokens
+	}
 	return &OpenAICompatClient{cfg: cfg, client: newHardenedHTTPClient(cfg.Timeout)}, nil
 }
 
-// GenerateJSON calls /v1/chat/completions with temperature=0.0 and max_tokens=1024.
+// GenerateJSON calls /v1/chat/completions with deterministic sampling.
 func (c *OpenAICompatClient) GenerateJSON(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
 	body := map[string]any{
 		"model":       c.cfg.Model,
 		"temperature": 0.0,
-		"max_tokens":  DefaultMaxTokens,
+		"max_tokens":  c.cfg.MaxTokens,
 		"messages": []map[string]string{
 			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": userPrompt},
 		},
+	}
+	if c.cfg.DisableThinking {
+		body["chat_template_kwargs"] = map[string]bool{"enable_thinking": false}
 	}
 	raw, err := c.doPost(ctx, strings.TrimRight(c.cfg.BaseURL, "/")+"/v1/chat/completions", body)
 	if err != nil {
 		return "", err
 	}
 	var resp struct {
+		Error *struct {
+			Code json.RawMessage `json:"code"`
+		} `json:"error"`
 		Choices []struct {
-			Message struct{ Content string } `json:"message"`
+			Message      struct{ Content string } `json:"message"`
+			FinishReason string                   `json:"finish_reason"`
 		} `json:"choices"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Choices) == 0 {
+	if err := json.Unmarshal(raw, &resp); err != nil {
 		return "", errors.New("invalid openai-compatible response")
 	}
-	return resp.Choices[0].Message.Content, nil
+	if resp.Error != nil {
+		var status int
+		_ = json.Unmarshal(resp.Error.Code, &status)
+		return "", &UpstreamError{Status: status}
+	}
+	if len(resp.Choices) == 0 || resp.Choices[0].FinishReason == "error" {
+		return "", errors.New("incomplete openai-compatible response")
+	}
+	content := resp.Choices[0].Message.Content
+	if strings.TrimSpace(content) == "" {
+		return "", errors.New("empty openai-compatible response")
+	}
+	return content, nil
 }
 
 func (c *OpenAICompatClient) doPost(ctx context.Context, endpoint string, payload any) ([]byte, error) {
@@ -246,7 +279,7 @@ func executeLimited(client *http.Client, req *http.Request) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("llm upstream status %d", resp.StatusCode)
+		return nil, &UpstreamError{Status: resp.StatusCode}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
 }

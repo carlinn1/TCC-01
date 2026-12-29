@@ -58,6 +58,7 @@ type Server struct {
 	sealer            *crypto.Sealer
 	ghSyncer          *githubsync.Client
 	llmClient         llm.Client
+	llmCatalog        llm.Catalog
 	aiLimiter         *llm.RateLimiter
 	oauth             OAuthConfig
 	oauthNonces       *oauthNonceTracker
@@ -76,7 +77,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	sealer := resolveSealer()
 	s := &Server{
 		store: store, users: users, verifier: verifier, sealer: sealer,
-		ghSyncer: ghCli, llmClient: resolveLLMClient(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
+		ghSyncer: ghCli, llmClient: resolveLLMClient(), llmCatalog: llm.NewCatalog(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
 		oauth: OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
 		webhookDeliveries: newWebhookDeliveryTracker(),
 		mux:               http.NewServeMux(),
@@ -105,6 +106,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("PUT /api/v1/projects/{projectID}/github", anyRole(http.HandlerFunc(s.handleConfigureGitHub)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/github/sync", anyRole(http.HandlerFunc(s.handleSyncGitHub)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/github/collaborators", anyRole(http.HandlerFunc(s.handleListGitHubCollaborators)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/ai/models", anyRole(http.HandlerFunc(s.handleAIModels)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/ai/analyze", anyRole(http.HandlerFunc(s.handleAIAnalyze)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/proposals", anyRole(http.HandlerFunc(s.handleListProposals)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/proposals/{proposalID}/decide", anyRole(http.HandlerFunc(s.handleDecideProposal)))
@@ -122,7 +124,11 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 }
 
 func resolveLLMClient() llm.Client {
-	if key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); key != "" {
+	key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	if key == "" {
+		key = strings.TrimSpace(os.Getenv("GEMINI_API"))
+	}
+	if key != "" {
 		baseURL := strings.TrimSpace(os.Getenv("GEMINI_BASE_URL"))
 		if baseURL == "" {
 			baseURL = "https://generativelanguage.googleapis.com"

@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,5 +68,36 @@ func TestRateLimiterSixPerMinuteDeterministic(t *testing.T) {
 	now = now.Add(61 * time.Second)
 	if !rl.Allow("proj-1") {
 		t.Fatal("call after 60s window must be allowed")
+	}
+}
+
+func TestOpenAICompatPreservesProviderFailureStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		httpStatus int
+		body       string
+	}{
+		{"HTTP error", http.StatusTooManyRequests, `{"error":{"message":"private provider detail"}}`},
+		{"embedded error", http.StatusOK, `{"error":{"code":429,"message":"private provider detail"},"choices":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.httpStatus)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			client, err := NewOpenAICompatClient(HTTPConfig{BaseURL: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.GenerateJSON(context.Background(), "system", "user")
+			var upstream *UpstreamError
+			if !errors.As(err, &upstream) || upstream.Status != http.StatusTooManyRequests {
+				t.Fatalf("expected upstream rate limit, got %v", err)
+			}
+			if strings.Contains(err.Error(), "private provider detail") {
+				t.Fatal("provider detail escaped the adapter")
+			}
+		})
 	}
 }

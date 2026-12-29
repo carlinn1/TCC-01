@@ -416,7 +416,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         id: p.id,
         projectId: p.project_id || projectId,
         actionType: p.action_type,
-        trigger: "Assistente IA (Gemini 2.5 Flash)",
+        trigger: "Assistente IA",
         status: p.status,
         baseStateVersion: p.base_state_version,
         createdAt: p.created_at,
@@ -444,7 +444,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         createdStateVersion: d.base_state_version,
         createdAt: d.created_at,
         expiresAt: d.expires_at,
-        source: "Assistente IA (Gemini 2.5 Flash)",
+        source: "Assistente IA",
       }));
       const mappedLogs = (Array.isArray(logsRes) ? logsRes : []).map((l) => ({
         id: `${projectId}-log-${l.seq}`,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AlertTriangle, CheckCircle2, ShieldCheck, Sparkles } from "lucide-react";
 import { toast } from "sonner";
@@ -28,12 +28,48 @@ interface AIAnalyzeResponse {
   reason?: string;
 }
 
+interface AIModelCatalog {
+  default_label: string;
+  providers: {
+    id: string;
+    label: string;
+    configured: boolean;
+    models: { id: string; label: string; unavailable?: boolean }[];
+  }[];
+}
+
 function AssistantPage() {
   const { projectId } = Route.useParams();
   const { state, loadProjectDetails } = useDemo();
   const project = state.projects.find((item) => item.id === projectId);
   const [loadingMode, setLoadingMode] = useState<string | null>(null);
   const [result, setResult] = useState<AIAnalyzeResponse | null>(null);
+
+  const [catalog, setCatalog] = useState<AIModelCatalog | null>(null);
+  const [catalogError, setCatalogError] = useState(false);
+  const [providerId, setProviderId] = useState("");
+  const [modelId, setModelId] = useState("");
+  const provider = catalog?.providers.find((item) => item.id === providerId);
+  const selectedModel = provider?.models.find((item) => item.id === modelId);
+  const actionsDisabled = loadingMode !== null ||
+    (providerId !== "" && (!provider?.configured || !selectedModel || !!selectedModel.unavailable));
+
+  useEffect(() => {
+    if (isMockMode) return;
+    const controller = new AbortController();
+    setCatalog(null);
+    setCatalogError(false);
+    setProviderId("");
+    setModelId("");
+    void apiRequest<AIModelCatalog>(`/api/v1/projects/${projectId}/ai/models`, {
+      signal: controller.signal,
+    }).then((next) => {
+      if (!controller.signal.aborted) setCatalog(next);
+    }).catch(() => {
+      if (!controller.signal.aborted) setCatalogError(true);
+    });
+    return () => controller.abort();
+  }, [projectId]);
 
   if (!project) return null;
 
@@ -43,7 +79,7 @@ function AssistantPage() {
       if (!isMockMode) {
         const res = await apiRequest<AIAnalyzeResponse>(`/api/v1/projects/${projectId}/ai/analyze`, {
           method: "POST",
-          body: JSON.stringify({ mode }),
+          body: JSON.stringify(providerId ? { mode, provider: providerId, model: modelId } : { mode }),
         });
         setResult(res);
         await loadProjectDetails(projectId);
@@ -71,22 +107,48 @@ function AssistantPage() {
       <PageHeader
         eyebrow="RF07 / RF08 · Camada Agêntica Isolada"
         title="Assistente IA Governada"
-        description="Acione Gemini 2.5 Flash ou Llama-3 (temperature = 0.0) sobre a allowlist sanitizada em 5 estágios. Toda saída passa pelo classificador fail-closed e verificador numérico."
+        description="Escolha o modelo para gerar resumos, sugerir riscos ou propor replanejamentos sujeitos à aprovação humana."
       />
-      <div className="mb-6 grid gap-3 rounded-xl border border-primary/20 bg-accent/40 p-4 sm:grid-cols-3">
-        <div>
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Motor & Temperatura</div>
-          <div className="mt-1 font-mono text-xs font-semibold">Gemini 2.5 Flash / Llama-3 · t=0.0</div>
+      <fieldset disabled={loadingMode !== null} className="mb-6 rounded-xl border bg-card px-4 pb-4">
+        <legend className="px-1 text-sm font-semibold">Modelo de análise</legend>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="grid gap-1.5 text-sm font-medium">
+            Provedor
+            <select
+              className="h-9 w-full rounded-md border bg-background px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+              value={providerId}
+              onChange={(event) => {
+                const nextProvider = catalog?.providers.find((item) => item.id === event.target.value);
+                setProviderId(event.target.value);
+                setModelId(nextProvider?.models.find((model) => !model.unavailable)?.id ?? "");
+              }}
+              disabled={!catalog}
+            >
+              <option value="">{isMockMode ? "Demonstração" : "Padrão do servidor"}</option>
+              {catalog?.providers.map((item) => (
+                <option key={item.id} value={item.id} disabled={!item.configured}>
+                  {item.label}{item.configured ? "" : " · sem chave"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1.5 text-sm font-medium">
+            Modelo
+            <select
+              className="h-9 w-full rounded-md border bg-background px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+              value={modelId}
+              onChange={(event) => setModelId(event.target.value)}
+              disabled={!provider}
+            >
+              {!provider && <option value="">{catalog?.default_label ?? (isMockMode ? "IA simulada" : "Padrão")}</option>}
+              {provider?.models.map((model) => (
+                <option key={model.id} value={model.id} disabled={model.unavailable}>{model.label}</option>
+              ))}
+            </select>
+          </label>
         </div>
-        <div>
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Isolamento & Cota</div>
-          <div className="mt-1 font-mono text-xs font-semibold">ai-isolated-net · 6 req/min</div>
-        </div>
-        <div>
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Política de Mutação</div>
-          <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-primary"><ShieldCheck className="h-4 w-4" />Zero escrita direta no banco</div>
-        </div>
-      </div>
+        {catalogError && <p role="status" className="mt-2 text-xs text-muted-foreground">Catálogo indisponível. O modelo padrão continua acessível.</p>}
+      </fieldset>
 
       <div className="grid gap-4 md:grid-cols-3">
         <div className="flex flex-col justify-between rounded-xl border bg-card p-5">
@@ -95,7 +157,7 @@ function AssistantPage() {
             <h3 className="mt-1 text-sm font-semibold">Resumo Tático Verificado</h3>
             <p className="mt-2 text-xs leading-5 text-muted-foreground">Sintetiza desvios de prazo e criticidade com conferência determinística dos números citados (±0,05 / ±0,01).</p>
           </div>
-          <Button className="mt-4 w-full" onClick={() => void triggerAI("summary")} disabled={loadingMode !== null}>
+          <Button className="mt-4 w-full" onClick={() => void triggerAI("summary")} disabled={actionsDisabled}>
             <Sparkles className="h-4 w-4" />{loadingMode === "summary" ? "Analisando…" : "Gerar Resumo Tático"}
           </Button>
         </div>
@@ -106,7 +168,7 @@ function AssistantPage() {
             <h3 className="mt-1 text-sm font-semibold">Detectar Riscos Ocultos</h3>
             <p className="mt-2 text-xs leading-5 text-muted-foreground">Sugere rascunhos em draft_risks (peso zero no simulador, cota máxima de 3 por versão de estado).</p>
           </div>
-          <Button variant="secondary" className="mt-4 w-full" onClick={() => void triggerAI("draft_risk")} disabled={loadingMode !== null}>
+          <Button variant="secondary" className="mt-4 w-full" onClick={() => void triggerAI("draft_risk")} disabled={actionsDisabled}>
             <AlertTriangle className="h-4 w-4" />{loadingMode === "draft_risk" ? "Buscando…" : "Sugerir Risco (Quarentena)"}
           </Button>
         </div>
@@ -117,7 +179,7 @@ function AssistantPage() {
             <h3 className="mt-1 text-sm font-semibold">Propor Replanejamento What-If</h3>
             <p className="mt-2 text-xs leading-5 text-muted-foreground">Envia proposta para a Fila de Aprovação Humana com recálculo prévio CRN e trava simétrica de ±30%.</p>
           </div>
-          <Button variant="outline" className="mt-4 w-full" onClick={() => void triggerAI("what_if")} disabled={loadingMode !== null}>
+          <Button variant="outline" className="mt-4 w-full" onClick={() => void triggerAI("what_if")} disabled={actionsDisabled}>
             <CheckCircle2 className="h-4 w-4" />{loadingMode === "what_if" ? "Simulando…" : "Gerar Proposta What-If"}
           </Button>
         </div>
