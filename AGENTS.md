@@ -1,96 +1,61 @@
-# AGENTS.md
+# AGENTS.md — Constituição Operacional do Projeto TCC-01 (*Tática*)
 
-This file provides guidance to AI coding agents (Claude Code, Cursor, Copilot, Antigravity, etc.) when working with code in this repository.
+## 1. Identidade do Projeto
 
-> **Scope:** This file configures agents working on the [`addyosmani/agent-skills`](https://github.com/addyosmani/agent-skills) repository itself. It is not meant to be copied into other projects or into a global agent configuration; the reusable assets are the skills in `skills/`, not this file.
+- **Projeto:** `TCC-01` — **Tática** (*Gêmeo Digital Governado* para engenharia de software, UnB/FCTE).
+- **Arquitetura Conceitual:** *Sombra Digital* na taxonomia de Kritzinger — sincronização unidirecional **real → virtual** (GitHub/Jira → `core-pm`), com **zero escrita automática** no GitHub ou repositórios externos.
+- **Escopo:** PoC estocástica em Go ([Codigo/poc-engine/](Codigo/poc-engine/)) e serviços integrados + frontend do MVP ([Codigo/sistema/](Codigo/sistema/)), regidos por pesquisa científica reproduzível (DSRM).
 
-## Repository Overview
+## 2. Documentação Canônica (Fonte Única da Verdade)
 
-A collection of skills for Claude.ai and Claude Code for senior software engineers. Skills are packaged instructions and scripts that extend Claude and your coding agents capabilities.
+Consulte as fontes abaixo antes de propor ou implementar alterações (*Link, Don't Duplicate*):
 
-## OpenCode Integration
+- **Monografia LaTeX:** [Docs/monografia/Main.tex](Docs/monografia/Main.tex)
+- **Requisitos & Produto:** [Docs/PRD.md](Docs/PRD.md)
+- **Arquitetura & Contratos:** [Docs/ARCHITECTURE.md](Docs/ARCHITECTURE.md)
+- **Regras de Domínio & Governança:** [Docs/DIRETRIZES_DOMINIO.md](Docs/DIRETRIZES_DOMINIO.md)
+- **Modelo de Ameaças (STRIDE):** [workspace/kb/THREAT_MODEL.md](workspace/kb/THREAT_MODEL.md)
+- **Contrato Científico & Gates (C1–C9):** [CONSTRAINTS.md](CONSTRAINTS.md)
+- **Ponte Multi-Agente Aegis:** [CLAUDE.md](CLAUDE.md) e [harness.config.json](harness.config.json)
+- **Diagnóstico Auxiliar da Monografia:** [Docs/PROBLEMAS_MONOGRAFIA.md](Docs/PROBLEMAS_MONOGRAFIA.md)
 
-OpenCode uses a **skill-driven execution model** powered by the `skill` tool and this repository's `/skills` directory.
+## 3. Topologia Real do Repositório
 
-### Core Rules
+| Caminho | Responsabilidade |
+| :--- | :--- |
+| [Codigo/poc-engine/](Codigo/poc-engine/) | Motor estocástico Monte Carlo em Go (PoC, CRN, benchmarks e testes analíticos). |
+| [Codigo/sistema/](Codigo/sistema/) | Sistema integrado: [cmd/core-pm](Codigo/sistema/cmd/core-pm/), [cmd/sim-worker](Codigo/sistema/cmd/sim-worker/), [cmd/ai-agent](Codigo/sistema/cmd/ai-agent/), [internal/](Codigo/sistema/internal/), [migrations/](Codigo/sistema/migrations/), [experiments/](Codigo/sistema/experiments/) e [web/](Codigo/sistema/web/). |
+| [Codigo/scripts/](Codigo/scripts/) | Scripts Python de extração, backtesting piloto, poder estatístico (`H1b`), cobertura e figuras. |
+| [Codigo/checks/](Codigo/checks/) | Verificadores automatizados de números (`C2`) e integridade LaTeX/Overleaf (`C5`/`C9`). |
+| [Codigo/data/](Codigo/data/) | Datasets e resultados JSON minimizados sem PII (LGPD). |
+| [Docs/monografia/](Docs/monografia/) | Fonte LaTeX isolada para Overleaf (**proibido** adicionar `.md` ou `.txt` neste diretório). |
+| [.agents/](.agents/) | Skills ([.agents/skills/](.agents/skills/)), regras ([.agents/rules/](.agents/rules/)) e scripts ([.agents/scripts/](.agents/scripts/)) do Aegis Harness. |
 
-- If a task matches a skill, you MUST invoke it
-- Skills are located in `skills/<skill-name>/SKILL.md`
-- Never implement directly if a skill applies
-- Always follow the skill instructions exactly (do not partially apply them)
+## 4. Invariantes Inegociáveis
 
-### Intent → Skill Mapping
+- **Isolamento do `ai-agent`:** zero drivers SQL (`pgx`/`libpq`), sem rota em `core-net` e sem credenciais do banco ou GitHub ([Docs/ARCHITECTURE.md](Docs/ARCHITECTURE.md)).
+- **Governança *fail-closed* no `core-pm`:** catálogo fechado de ações, retenção humana Cat. 2 com `base_state_version` → `STALE` e `draft_risks` em quarentena (máx. 3 por `state_version`, peso zero) ([Docs/DIRETRIZES_DOMINIO.md](Docs/DIRETRIZES_DOMINIO.md)).
+- **Privacidade e *Allowlist* (`RNF02` / LGPD):** sanitização NFKC em 5 estágios + *spotlighting* (`<untrusted_git_metadata>`), zero código-fonte/PII ao LLM e zero PII em [Codigo/data/](Codigo/data/) e `project_events` ([workspace/kb/THREAT_MODEL.md](workspace/kb/THREAT_MODEL.md)).
+- **Segurança Web/API (`RNF01`/`RNF04`):** anti-IDOR (`project_members`), trava *Last-Manager*, AES-256-GCM, anti-SSRF/anti-*path traversal*, CSP estrita, renderização texto puro e *zero mocks* em produção em [Codigo/sistema/web/](Codigo/sistema/web/) ([workspace/kb/THREAT_MODEL.md](workspace/kb/THREAT_MODEL.md)).
+- **Auditoria Imutável (`RNF03`/CA2):** `UPDATE`/`DELETE` revogados + `pg_advisory_xact_lock` + cadeia SHA-256 + âncoras Ed25519 ([Docs/ARCHITECTURE.md](Docs/ARCHITECTURE.md)).
+- **Motor Matemático e Ciência:** `Mix64`/`SplitMix64` + Kahan (`RNF08`), cobertura `>= 80%` e mediana `< 500 ms` (`C8`/`RNF06(i)`), fonte única de números (`C2`/`C6`), política `DEC-2` (Llama-3 `temperature=0.0` exclusivo na Metodologia/`E10`; Gemini apenas adaptador operacional no MVP) e isolamento Overleaf de [Docs/monografia/](Docs/monografia/) (zero `.md`/`.txt`) ([CONSTRAINTS.md](CONSTRAINTS.md)).
 
-The agent should automatically map user intent to skills:
+> Leia [CONSTRAINTS.md](CONSTRAINTS.md) antes de alterar código. Nunca enfraqueça suas regras ou gates para fazer uma alteração passar.
 
-- Feature / new functionality → `spec-driven-development`, then `incremental-implementation`, `test-driven-development`
-- Planning / breakdown → `planning-and-task-breakdown`
-- Bug / failure / unexpected behavior → `debugging-and-error-recovery`
-- Code review → `code-review-and-quality`
-- Refactoring / simplification → `code-simplification`
-- API or interface design → `api-and-interface-design`
-- UI work → `frontend-ui-engineering`
+## 5. Integração com o Aegis Harness
 
-### Lifecycle Mapping (Implicit Commands)
+- **Skills e Regras:** carregue sob demanda em [.agents/skills/](.agents/skills/) e [.agents/rules/](.agents/rules/) conforme o escopo da tarefa.
+- **Orquestração e Gates:** use [.agents/scripts/blast-radius.mjs](.agents/scripts/blast-radius.mjs), [.agents/scripts/audit-verify.mjs](.agents/scripts/audit-verify.mjs) e [.agents/scripts/aegis-commit.mjs](.agents/scripts/aegis-commit.mjs); o mapeamento multi-agente e tiers está em [CLAUDE.md](CLAUDE.md) e [harness.config.json](harness.config.json).
 
-OpenCode does not support slash commands like `/spec` or `/plan`.
+## 6. Comandos de Verificação Multi-OS
 
-Instead, the agent must internally follow this lifecycle:
+> **Nota Multi-OS:** use `python3` no Linux/macOS ou `python` no Windows.
 
-- DEFINE → `spec-driven-development`
-- PLAN → `planning-and-task-breakdown`
-- BUILD → `incremental-implementation` + `test-driven-development`
-- VERIFY → `debugging-and-error-recovery`
-- REVIEW → `code-review-and-quality`
-- SHIP → `shipping-and-launch`
-
-### Execution Model
-
-For every request:
-
-1. Determine if any skill applies (even 1% chance)
-2. Invoke the appropriate skill using the `skill` tool
-3. Follow the skill workflow strictly
-4. Only proceed to implementation after required steps (spec, plan, etc.) are complete
-
-### Anti-Rationalization
-
-The following thoughts are incorrect and must be ignored:
-
-- "This is too small for a skill"
-- "I can just quickly implement this"
-- "I’ll gather context first"
-
-Correct behavior:
-
-- Always check for and use skills first
-
-This ensures OpenCode behaves similarly to Claude Code with full workflow enforcement.
-
-## Orchestration: Personas, Skills, and Commands
-
-This repo has three composable layers. They have different jobs and should not be confused:
-
-- **Skills** (`skills/<name>/SKILL.md`) — workflows with steps and exit criteria. The *how*. Mandatory hops when an intent matches.
-- **Personas** (`agents/<role>.md`) — roles with a perspective and an output format. The *who*.
-- **Slash commands** (`.claude/commands/*.md`) — user-facing entry points. The *when*. The orchestration layer.
-
-Composition rule: **the user (or a slash command) is the orchestrator. Personas do not invoke other personas.** A persona may invoke skills.
-
-The only multi-persona orchestration pattern this repo endorses is **parallel fan-out with a merge step** — used by `/ship` to run `code-reviewer`, `security-auditor`, and `test-engineer` concurrently and synthesize their reports. Do not build a "router" persona that decides which other persona to call; that's the job of slash commands and intent mapping.
-
-See [docs/agents.md](docs/agents.md) for the decision matrix and [references/orchestration-patterns.md](references/orchestration-patterns.md) for the full pattern catalog.
-
-**Claude Code interop:** the personas in `agents/` work as Claude Code subagents (auto-discovered from this plugin's `agents/` directory) and as Agent Teams teammates (referenced by name when spawning). Two platform constraints align with our rules: subagents cannot spawn other subagents, and teams cannot nest. Plugin agents silently ignore the `hooks`, `mcpServers`, and `permissionMode` frontmatter fields.
-
-## Creating a New Skill
-
-> **Before you start:** run the pre-flight checks in [CONTRIBUTING.md](CONTRIBUTING.md#before-proposing-a-new-skill), search the catalog, check open PRs (`gh pr list --state open`), confirm the idea fits [docs/skill-anatomy.md](docs/skill-anatomy.md), and justify the gap in your PR description. Most new-skill ideas overlap an existing skill or an open PR; prefer extending an existing skill over adding a near-duplicate. CONTRIBUTING.md is the single source of truth for this workflow.
-
-Skills in this repo are markdown-first: each lives at `skills/<kebab-case-name>/SKILL.md` with YAML frontmatter (`name`, `description`) and follows the section anatomy (Overview, When to Use, Process, Common Rationalizations, Red Flags, Verification). Add a `scripts/` directory only when the skill ships runnable helpers; most skills are markdown only, and there are no per-skill zip packages.
-
-For the full format, naming conventions, frontmatter rules, supporting-file thresholds, and writing principles, see [docs/skill-anatomy.md](docs/skill-anatomy.md), the single source of truth for skill structure. Do not restate that guidance here, link to it.
-
-## Quality Constraints
-
-Read [CONSTRAINTS.md](CONSTRAINTS.md) before writing code. Do not weaken it to make a change pass.
+| Escopo Alterado | Comando de Verificação |
+| :--- | :--- |
+| Motor PoC (`Codigo/poc-engine/`) | `python3 Codigo/scripts/export_coverage.py` e `cd Codigo/poc-engine && go test -count=1 -run TestBenchmarkDispersion5Runs ./...` |
+| Backend Go (`Codigo/sistema/`) | `cd Codigo/sistema && go test -count=1 ./...` |
+| Frontend (`Codigo/sistema/web/`) | `cd Codigo/sistema/web && npm run lint && npm test && npm run build` |
+| Dados, Piloto & Poder (`Codigo/scripts/`, `Codigo/data/`) | `python3 Codigo/scripts/extract_dataset.py --verify-local && python3 Codigo/scripts/pilot_backtesting.py && python3 Codigo/scripts/power_h1b.py` |
+| Números & Monografia (`Docs/monografia/`) | `python3 Codigo/checks/check_numbers.py && python3 Codigo/checks/check_latex.py` |
+| Encerramento Aegis (qualquer escopo) | `node .agents/scripts/audit-verify.mjs --prepare-review --plan <plano> --files "<csv>"` |
