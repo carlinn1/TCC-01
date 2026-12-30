@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/carlinn1/tcc-sistema/internal/aicontract"
 )
 
 var (
@@ -13,18 +15,8 @@ var (
 	ErrMissingProviderKey = errors.New("provedor de IA sem chave configurada")
 )
 
-type ModelOption struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	Unavailable bool   `json:"unavailable,omitempty"`
-}
-
-type ProviderOption struct {
-	ID         string        `json:"id"`
-	Label      string        `json:"label"`
-	Configured bool          `json:"configured"`
-	Models     []ModelOption `json:"models"`
-}
+type ModelOption = aicontract.ModelOption
+type ProviderOption = aicontract.ProviderOption
 
 type providerConfig struct {
 	ProviderOption
@@ -39,47 +31,52 @@ type Catalog struct {
 
 func NewCatalog() Catalog {
 	return Catalog{providers: []providerConfig{
-		{
-			ProviderOption: ProviderOption{ID: "nvidia", Label: "NVIDIA Build", Models: []ModelOption{
-				{ID: "nvidia/nemotron-3.5-super-vl-120b-a12b", Label: "Nemotron 3.5 Super VL 120B A12B"},
-				{ID: "nvidia/nemotron-3-ultra-550b-a55b", Label: "Nemotron 3 Ultra 550B A55B"},
-				{ID: "nvidia/nemotron-3.5-lightning-30b-a3b", Label: "Nemotron 3.5 Lightning 30B A3B"},
-				{ID: "deepseek-ai/deepseek-v4.1-flash", Label: "DeepSeek V4.1 Flash · descontinuado", Unavailable: true},
-				{ID: "qwen/qwen4-35b-a3b", Label: "Qwen4-35B-A3B"},
-			}},
-			baseURL: "https://integrate.api.nvidia.com",
-			key:     providerKey("NVIDIA_API_KEY", "NVIDIA_BUILD_API"),
-		},
-		{
-			ProviderOption: ProviderOption{ID: "groq", Label: "Groq", Models: []ModelOption{
-				{ID: "openai/gpt-oss-120b", Label: "OpenAI GPT-OSS 120B"},
-				{ID: "openai/gpt-oss-20b", Label: "OpenAI GPT-OSS 20B"},
-			}},
-			baseURL: "https://api.groq.com/openai",
-			key:     providerKey("GROQ_API_KEY", "GROQ"),
-		},
-		{
-			ProviderOption: ProviderOption{ID: "openrouter", Label: "OpenRouter", Models: []ModelOption{
-				{ID: "nvidia/nemotron-3-ultra-550b-a55b:free", Label: "NVIDIA Nemotron 3 Ultra (free)"},
-				{ID: "z-ai/glm-5.3:free", Label: "GLM 5.3 (free)"},
-				{ID: "particle-ai/particle-1:free", Label: "Particle AI Particle-1 (free)"},
-				{ID: "nvidia/nemotron-3.5-super-vl:free", Label: "NVIDIA Nemotron 3.5 Super VL (free)"},
-				{ID: "nvidia/nemotron-3.5-lightning:free", Label: "NVIDIA Nemotron 3.5 Lightning (free)"},
-				{ID: "google/gemma-4-26b-a4b-it:free", Label: "Google Gemma 4 26B A4B (free)"},
-				{ID: "google/gemma-4-31b-it:free", Label: "Google Gemma 4 31B (free)"},
-				{ID: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", Label: "NVIDIA Nemotron 3 Nano Omni (free)"},
-			}},
-			baseURL: "https://openrouter.ai/api",
-			key:     providerKey("OPENROUTER_API_KEY", "OPEN_ROUTER"),
-		},
+		nvidiaProvider(),
+		groqProvider(),
+		openRouterProvider(),
 	}}
 }
 
-func providerKey(name, alias string) string {
-	if key := strings.TrimSpace(os.Getenv(name)); key != "" {
-		return key
+func nvidiaProvider() providerConfig {
+	return providerConfig{
+		ProviderOption: ProviderOption{ID: "nvidia", Label: "NVIDIA Build", Models: []ModelOption{
+			{ID: "nvidia/nemotron-3.5-super-vl-120b-a12b", Label: "Nemotron 3.5 Super VL 120B A12B"},
+			{ID: "nvidia/nemotron-3-ultra-550b-a55b", Label: "Nemotron 3 Ultra 550B A55B"},
+			{ID: "nvidia/nemotron-3.5-lightning-30b-a3b", Label: "Nemotron 3.5 Lightning 30B A3B"},
+			{ID: "deepseek-ai/deepseek-v4.1-flash", Label: "DeepSeek V4.1 Flash · descontinuado", Unavailable: true},
+			{ID: "qwen/qwen4-35b-a3b", Label: "Qwen4-35B-A3B"},
+		}},
+		baseURL: "https://integrate.api.nvidia.com",
+		key:     strings.TrimSpace(os.Getenv("NVIDIA_API_KEY")),
 	}
-	return strings.TrimSpace(os.Getenv(alias))
+}
+
+func groqProvider() providerConfig {
+	return providerConfig{
+		ProviderOption: ProviderOption{ID: "groq", Label: "Groq", Models: []ModelOption{
+			{ID: "openai/gpt-oss-120b", Label: "OpenAI GPT-OSS 120B"},
+			{ID: "openai/gpt-oss-20b", Label: "OpenAI GPT-OSS 20B"},
+		}},
+		baseURL: "https://api.groq.com/openai",
+		key:     strings.TrimSpace(os.Getenv("GROQ_API_KEY")),
+	}
+}
+
+func openRouterProvider() providerConfig {
+	return providerConfig{
+		ProviderOption: ProviderOption{ID: "openrouter", Label: "OpenRouter", Models: []ModelOption{
+			{ID: "nvidia/nemotron-3-ultra-550b-a55b:free", Label: "NVIDIA Nemotron 3 Ultra (free)"},
+			{ID: "z-ai/glm-5.3:free", Label: "GLM 5.3 (free)"},
+			{ID: "particle-ai/particle-1:free", Label: "Particle AI Particle-1 (free)"},
+			{ID: "nvidia/nemotron-3.5-super-vl:free", Label: "NVIDIA Nemotron 3.5 Super VL (free)"},
+			{ID: "nvidia/nemotron-3.5-lightning:free", Label: "NVIDIA Nemotron 3.5 Lightning (free)"},
+			{ID: "google/gemma-4-26b-a4b-it:free", Label: "Google Gemma 4 26B A4B (free)"},
+			{ID: "google/gemma-4-31b-it:free", Label: "Google Gemma 4 31B (free)"},
+			{ID: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", Label: "NVIDIA Nemotron 3 Nano Omni (free)"},
+		}},
+		baseURL: "https://openrouter.ai/api",
+		key:     strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")),
+	}
 }
 
 func (c Catalog) Options() []ProviderOption {
@@ -114,7 +111,7 @@ func (p providerConfig) client(modelID string) (Client, error) {
 		}
 		return NewOpenAICompatClient(HTTPConfig{
 			BaseURL: p.baseURL, APIKey: p.key, Model: model.ID,
-			MaxTokens: 4096, Timeout: 90 * time.Second,
+			MaxTokens: DefaultMaxTokens, Timeout: 90 * time.Second,
 			DisableThinking: p.ID == "nvidia" && model.ID == "qwen/qwen4-35b-a3b",
 		})
 	}

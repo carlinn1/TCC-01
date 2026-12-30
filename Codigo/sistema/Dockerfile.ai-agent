@@ -4,7 +4,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ai-agent/ ./cmd/ai-agent/
-COPY internal/governance/ ./internal/governance/
+COPY internal/aicontract/ ./internal/aicontract/
 COPY internal/llm/ ./internal/llm/
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ai-agent ./cmd/ai-agent
 
@@ -17,4 +17,5 @@ COPY --from=builder /out/ai-agent /app/ai-agent
 USER appuser
 EXPOSE 8090
 ENV PORT=8090
+HEALTHCHECK --interval=5s --timeout=3s --retries=12 CMD wget -q -O /dev/null http://127.0.0.1:8090/healthz || exit 1
 ENTRYPOINT ["/app/ai-agent"]

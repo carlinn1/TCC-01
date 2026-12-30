@@ -12,14 +12,15 @@ flowchart LR
     GH["GitHub / CI Webhooks\n(HMAC-SHA256)"] --> Core["Core PM Service (Go)\nDual-homed • RBAC • Fail-Closed"]
     Core <-->|"ACID + audit_logs + Ed25519"| PG[("PostgreSQL 16\nSKIP LOCKED + SHA-256")]
     PG <-->|"Fila de Jobs"| Worker["Simulation Worker (Go)\nCPM + MC + Cópula + CRN"]
-    Core <-->|"Allowlist JSON Sanitizada\n(Sem driver/rota SQL)"| AI["AI Agent Service (Go)\n(ai-isolated-net)"]
-    AI <-->|"TLS via Proxy Egresso"| LLM["LLM Runtime (Llama-3 / Gemini 2.5 Flash)\ntemperature = 0.0"]
+    Core <-->|"Allowlist JSON Sanitizada\nX-Internal-Token (SHA-256)\n(Sem driver/rota SQL)"| AI["AI Agent Service (Go)\n(ai-isolated-net)"]
+    AI <-->|"HTTP CONNECT :443\nAllowlist + Anti-DNS Rebinding"| Proxy["LLM Egress Proxy (Go)\n(ai-isolated-net + egress-net)"]
+    Proxy <-->|"TLS"| LLM["LLM Runtime (Llama-3 / Gemini 2.5 Flash)\ntemperature = 0.0"]
     Core -->|"JSON/HTML CSP Estrita\nCartão Mínimo Cat. 2"| UI["Interface Web Mínima\nAprovação Humana"]
 ```
 
 ### Isolamento de Sub-redes
 1. **`core-net` (interna):** Conecta exclusivamente `Core PM Service` (*dual-homed*), `PostgreSQL 16` e `Simulation Worker`. Nenhum serviço de IA possui interface ou rota para esta rede.
-2. **`ai-isolated-net` (isolada):** Conecta apenas a interface secundária do `Core PM Service` ao `AI Agent Service`. O binário do `AI Agent Service` **não importa drivers SQL** (`libpq`/`pgx`), não recebe credenciais de banco e tem egresso restrito via proxy TLS ao runtime LLM autorizado.
+2. **`ai-isolated-net` (isolada):** Conecta apenas a interface secundária do `Core PM Service` ao `AI Agent Service` e ao `llm-egress-proxy`. O `core-pm` não armazena chaves de LLM nem importa `internal/llm`, comunicando-se exclusivamente via HTTP M2M (`X-Internal-Token` $\ge 32$ chars, comparado via `SHA-256` em tempo constante). O binário do `AI Agent Service` **não importa drivers SQL** (`libpq`/`pgx`), não recebe credenciais de banco e sai exclusivamente pelo proxy `cmd/llm-egress-proxy` (HTTP `CONNECT :443`, allowlist estrita e bloqueio de IPs privados/loopback/link-local em `net.Dialer.Control` contra *DNS rebinding*, sem `alpine/socat`).
 
 ---
 
@@ -84,18 +85,21 @@ flowchart LR
 ```text
 Codigo/sistema/
 ├── docker-compose.yml          # Full-stack: postgres, migrate, core-pm, sim-worker, ai-agent, llm-egress-proxy, web
-├── docker-compose.production.yml # Overlay produção: migrate, core-pm, sim-worker, web e caddy proxy
+├── docker-compose.production.yml # Overlay produção: migrate, core-pm, sim-worker, llm-egress-proxy, ai-agent, web e caddy proxy
 ├── Dockerfile.migrate          # Runner one-shot non-root com COPY migrations/ (Go 1.24 → Alpine 3.21)
 ├── Dockerfile.core-pm          # Build multi-stage non-root (Go 1.24 → Alpine 3.21)
 ├── Dockerfile.sim-worker       # Build multi-stage non-root (Go 1.24 → Alpine 3.21)
-├── Dockerfile.ai-agent         # Build multi-stage non-root isolado (sem drivers SQL)
+├── Dockerfile.ai-agent         # Build multi-stage non-root isolado (sem drivers SQL nem governance)
+├── Dockerfile.llm-egress-proxy # Proxy HTTP CONNECT TLS allowlist non-root (stdlib Go, zero SQL/chaves)
 ├── migrations/                 # SQL das 19 tabelas de domínio (001–008) + roles/grants/SECURITY DEFINER (009)
 ├── cmd/
 │   ├── migrate/                # Runner idempotente com pg_advisory_xact_lock e provisionamento gdg_app_login
-│   ├── core-pm/                # Core PM Service (API REST, OAuth 2.0/JWT/RBAC, Webhooks, Fail-Closed)
+│   ├── core-pm/                # Core PM Service (API REST, OAuth 2.0/JWT/RBAC, Webhooks, Fail-Closed, zero internal/llm)
 │   ├── sim-worker/             # Simulation Worker (SKIP LOCKED + motor Monte Carlo)
-│   └── ai-agent/               # AI Agent Service (isolado em ai-isolated-net, sem driver SQL)
+│   ├── ai-agent/               # AI Agent Service (isolado em ai-isolated-net, X-Internal-Token, sem driver SQL)
+│   └── llm-egress-proxy/       # Proxy HTTP CONNECT :443 com allowlist e proteção anti-DNS rebinding
 ├── internal/
+│   ├── aicontract/             # Contratos DTO puros (catálogo de modelos) sem acoplamento a internal/llm
 │   ├── api/                    # Handlers REST (auth, oauth, workspace, github, ai, governance, simulations)
 │   ├── auth/                   # JWT HS256, OAuth state HMAC, RBAC, bcrypt e validação por magic bytes
 │   ├── crypto/                 # Criptografia autenticada AES-256-GCM para tokens e segredos GitHub

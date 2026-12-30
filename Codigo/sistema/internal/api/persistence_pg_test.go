@@ -334,11 +334,11 @@ func mustStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) {
 func assertAIAndDraftAfterRestart(t *testing.T, fx pgRestartFixture) {
 	t.Helper()
 	srv := NewServerWithUsers(NewStore(), fx.pg, fx.verifier)
-	srv.llmClient = staticTestLLM(`{"action_type":"UPDATE_PROJECT_BASELINE","summary_text":"Ajustar t2"}`)
+	srv.aiClient = staticAIAgent(`{"action_type":"UPDATE_PROJECT_BASELINE","summary_text":"Ajustar t2"}`)
 	mustStatus(t, doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/" + fx.projID + "/ai/analyze", fx.tok, `{"mode":"what_if"}`}), http.StatusUnprocessableEntity)
 	mustStatus(t, doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/" + fx.projID + "/simulations", fx.tok, `{}`}), http.StatusOK)
 	mustStatus(t, doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/" + fx.projID + "/ai/analyze", fx.tok, `{"mode":"what_if"}`}), http.StatusOK)
-	srv.llmClient = staticTestLLM(`{"action_type":"CREATE_DRAFT_RISK","summary_text":"Risco de atraso"}`)
+	srv.aiClient = staticAIAgent(`{"action_type":"CREATE_DRAFT_RISK","summary_text":"Risco de atraso"}`)
 	mustStatus(t, doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/" + fx.projID + "/ai/analyze", fx.tok, `{"mode":"draft_risk"}`}), http.StatusOK)
 
 	srv3 := NewServerWithUsers(NewStore(), fx.pg, fx.verifier)
@@ -422,9 +422,13 @@ func TestPGCreateProjectRollbackAndWebhookDurableDedup(t *testing.T) {
 	}
 }
 
-type staticTestLLM string
+type staticAIAgent string
 
-func (s staticTestLLM) GenerateJSON(_ context.Context, _, _ string) (string, error) {
+func (s staticAIAgent) ListModels(_ context.Context) (aiModelsCatalog, error) {
+	return aiModelsCatalog{DefaultLabel: "IA de teste", Mode: "stub", Providers: []aiProviderOption{}}, nil
+}
+
+func (s staticAIAgent) Propose(_ context.Context, _ aiProposeReq) (string, error) {
 	return string(s), nil
 }
 
@@ -443,21 +447,81 @@ func assertNoForbiddenTokens(t *testing.T, chk forbiddenCheck) {
 	}
 }
 
-// BDD-03: ai-agent must stay isolated from SQL drivers, DATABASE_URL, and core-net.
-func TestAIAgentIsolationFromDatabaseAndCoreNet(t *testing.T) {
-	aiSrc, err := os.ReadFile("../../cmd/ai-agent/main.go")
-	if err != nil {
-		t.Fatalf("read cmd/ai-agent/main.go: %v", err)
+func isServiceBoundaryLine(ln string) bool {
+	if ln == "" || strings.HasPrefix(ln, "    ") || strings.HasPrefix(ln, "#") {
+		return false
 	}
-	assertNoForbiddenTokens(t, forbiddenCheck{label: "ai-agent", content: string(aiSrc), tokens: []string{"pgx", "libpq", "database/sql", "internal/storage", "DATABASE_URL"}})
+	return strings.HasPrefix(ln, "  ") || !strings.HasPrefix(ln, " ")
+}
+
+func extractComposeServiceBlock(t *testing.T, compose, service string) string {
+	t.Helper()
+	header := "  " + service + ":"
+	lines := strings.Split(strings.ReplaceAll(compose, "\r\n", "\n"), "\n")
+	start := -1
+	for i, line := range lines {
+		if line == header {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("service %q not found in compose file", service)
+	}
+	for i := start + 1; i < len(lines); i++ {
+		if isServiceBoundaryLine(lines[i]) {
+			return strings.Join(lines[start:i], "\n")
+		}
+	}
+	return strings.Join(lines[start:], "\n")
+}
+
+func assertFileHasNoTokens(t *testing.T, path string, tokens []string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	assertNoForbiddenTokens(t, forbiddenCheck{label: path, content: string(raw), tokens: tokens})
+}
+
+// BDD-03: ai-agent and llm-egress-proxy sources stay isolated from SQL drivers and secrets.
+func TestAIAgentAndProxySourceIsolation(t *testing.T) {
+	sqlTokens := []string{"pgx", "libpq", "database/sql", "internal/storage"}
+	assertGoListDepsFree(t, "./cmd/ai-agent", sqlTokens)
+	assertGoListDepsFree(t, "./cmd/llm-egress-proxy", sqlTokens)
+	envSQL := append(append([]string(nil), sqlTokens...), "DATABASE_URL")
+	assertFileHasNoTokens(t, "../../cmd/ai-agent/main.go", envSQL)
+	assertFileHasNoTokens(t, "../../cmd/ai-agent/handlers.go", envSQL)
+	proxyTokens := append(append([]string(nil), envSQL...), "GEMINI_API_KEY", "NVIDIA_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY")
+	assertFileHasNoTokens(t, "../../cmd/llm-egress-proxy/main.go", proxyTokens)
+	assertFileHasNoTokens(t, "../../Dockerfile.ai-agent", []string{"internal/governance"})
+}
+
+// BDD-03: compose network boundaries isolate ai-agent, llm-egress-proxy, and core-pm.
+func TestAIAgentIsolationFromDatabaseAndCoreNet(t *testing.T) {
 	composeBytes, err := os.ReadFile("../../docker-compose.yml")
 	if err != nil {
 		t.Fatalf("read docker-compose.yml: %v", err)
 	}
 	compose := string(composeBytes)
-	start, end := strings.Index(compose, "  ai-agent:"), strings.Index(compose, "  llm-egress-proxy:")
-	if start < 0 || end <= start {
-		t.Fatalf("could not isolate ai-agent block in docker-compose.yml")
+	aiBlock := extractComposeServiceBlock(t, compose, "ai-agent")
+	assertNoForbiddenTokens(t, forbiddenCheck{label: "ai-agent compose", content: aiBlock, tokens: []string{"DATABASE_URL", "core-net", "egress-net", "APP_DB_", "LLM_PROXY_URL"}})
+	if !strings.Contains(aiBlock, "ai-isolated-net") || !strings.Contains(aiBlock, "HTTPS_PROXY") {
+		t.Fatalf("ai-agent compose must use ai-isolated-net and HTTPS_PROXY")
 	}
-	assertNoForbiddenTokens(t, forbiddenCheck{label: "ai-agent compose block", content: compose[start:end], tokens: []string{"DATABASE_URL", "core-net", "APP_DB_"}})
+	proxyBlock := extractComposeServiceBlock(t, compose, "llm-egress-proxy")
+	assertNoForbiddenTokens(t, forbiddenCheck{label: "llm-egress-proxy compose", content: proxyBlock, tokens: []string{"DATABASE_URL", "core-net", "APP_DB_", "alpine/socat", "GEMINI_API_KEY"}})
+	if !strings.Contains(proxyBlock, "ai-isolated-net") || !strings.Contains(proxyBlock, "egress-net") {
+		t.Fatalf("llm-egress-proxy compose must bridge ai-isolated-net and egress-net")
+	}
+	coreBlock := extractComposeServiceBlock(t, compose, "core-pm")
+	assertNoForbiddenTokens(t, forbiddenCheck{label: "core-pm compose", content: coreBlock, tokens: []string{"GEMINI_API_KEY", "GEMINI_API", "NVIDIA_API_KEY", "NVIDIA_BUILD_API", "GROQ_API_KEY", "GROQ", "OPENROUTER_API_KEY", "OPEN_ROUTER", "LLM_PROVIDER", "HTTPS_PROXY", "LLM_PROXY_URL"}})
+	prodBytes, err := os.ReadFile("../../docker-compose.production.yml")
+	if err != nil {
+		t.Fatalf("read docker-compose.production.yml: %v", err)
+	}
+	for _, svc := range []string{"ai-agent", "llm-egress-proxy"} {
+		assertNoForbiddenTokens(t, forbiddenCheck{label: svc + " prod compose", content: extractComposeServiceBlock(t, string(prodBytes), svc), tokens: []string{"ports:", "DATABASE_URL", "core-net"}})
+	}
 }

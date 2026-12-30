@@ -32,6 +32,26 @@ services:
     image: tatica-sim-worker:${TATICA_RELEASE:?set TATICA_RELEASE}
     restart: unless-stopped
 
+  llm-egress-proxy:
+    container_name: !reset null
+    image: tatica-llm-egress-proxy:${TATICA_RELEASE:?set TATICA_RELEASE}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8443/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  ai-agent:
+    container_name: !reset null
+    image: tatica-ai-agent:${TATICA_RELEASE:?set TATICA_RELEASE}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   web:
     container_name: !reset null
     image: tatica-web:${TATICA_RELEASE:?set TATICA_RELEASE}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +17,6 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/crypto"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 	"github.com/carlinn1/tcc-sistema/internal/githubsync"
-	"github.com/carlinn1/tcc-sistema/internal/llm"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
@@ -75,9 +73,8 @@ type Server struct {
 	ghProjects        *githubsync.ProjectsClient
 	boards            *boardsCache
 	autoSync          *autoSyncScheduler
-	llmClient         llm.Client
-	llmCatalog        llm.Catalog
-	aiLimiter         *llm.RateLimiter
+	aiClient          AIAgentClient
+	aiLimiter         *aiRateLimiter
 	oauth             OAuthConfig
 	oauthNonces       *oauthNonceTracker
 	syncNameMu        sync.Mutex
@@ -99,8 +96,8 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 		store: store, users: users, verifier: verifier, sealer: resolveSealer(),
 		ghSyncer: ghCli, ghProjects: ghProjCli, boards: newBoardsCache(),
 		autoSync:  newAutoSyncScheduler(defaultAutoSyncConfig()),
-		llmClient: resolveLLMClient(), llmCatalog: llm.NewCatalog(),
-		aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
+		aiClient:  resolveAIAgentClient(),
+		aiLimiter: newAIRateLimiter(aiMaxCallsPerMinute),
 		oauth:     OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
 		syncNameLast: make(map[string]time.Time), webhookDeliveries: newWebhookDeliveryTracker(),
 		mux: http.NewServeMux(),
@@ -116,25 +113,6 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.registerAIGovernanceRoutes(anyRole)
 	s.registerEntityRoutes(anyRole)
 	return s
-}
-
-func resolveLLMClient() llm.Client {
-	key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
-	if key == "" {
-		key = strings.TrimSpace(os.Getenv("GEMINI_API"))
-	}
-	if key == "" {
-		return defaultStubLLM()
-	}
-	baseURL := strings.TrimSpace(os.Getenv("GEMINI_BASE_URL"))
-	if baseURL == "" {
-		baseURL = "https://generativelanguage.googleapis.com"
-	}
-	cli, err := llm.NewGeminiClient(llm.HTTPConfig{BaseURL: baseURL, APIKey: key, Model: "gemini-2.5-flash"})
-	if err != nil {
-		return defaultStubLLM()
-	}
-	return cli
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

@@ -1,4 +1,4 @@
-<!-- aegis-surface-hash: cdb2461d58e854ee -->
+<!-- aegis-surface-hash: 84ad9e49c1486505 -->
 # Threat Model — Gêmeo Digital Governado (STRIDE × OWASP LLM 2025)
 
 > **Fonte de Verdade:** Seções 4.4 e 4.5 de [Docs/monografia/Main.tex](../../Docs/monografia/Main.tex).
@@ -61,3 +61,12 @@
 - **Hardening de `SECURITY DEFINER`:** `fn_audit_logs_chain_insert()` usa `SECURITY DEFINER SET search_path = public, pg_temp` (prevenindo *search_path hijacking* CWE-426) e `REVOKE ALL ON FUNCTION fn_audit_logs_chain_insert() FROM PUBLIC`.
 - **Proteção da tabela técnica `schema_migrations` e provisionamento de credencial:** `REVOKE ALL ON TABLE schema_migrations FROM PUBLIC, gdg_app, gdg_app_login`; senha de `gdg_app_login` configurada exclusivamente por `cmd/migrate` via `set_config(..., true)` + `DO $$ EXECUTE format(...) $$` na mesma transação (zero senha hardcoded em SQL ou logs).
 - **Deduplicação durável de webhooks antes de efeitos colaterais:** `InsertProjectEventIfNew` (`ON CONFLICT (delivery_id) DO NOTHING`) executa **antes** de `removeMemberInternal` e `appendAuditEvent`, eliminando *replay* após restart ou entre múltiplas instâncias.
+
+---
+
+## 8. Cadeia Isolada de IA: `core-pm` → `ai-agent` → `llm-egress-proxy` (Issue `#3`)
+- **Zero chaves e zero `internal/llm` no `core-pm`:** todas as credenciais canônicas (`GEMINI_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_API_KEY`) foram movidas exclusivamente para o `ai-agent`, e os 4 aliases legados foram removidos (zero *dual-schema*). `core-pm` falha fechado no startup se `DATABASE_URL` ou `AI_AGENT_URL` estiverem definidos sem `AI_AGENT_INTERNAL_TOKEN` ($\ge 32$ chars).
+- **Autenticação M2M (`X-Internal-Token`):** `/internal/v1/models` e `/internal/v1/propose` exigem `X-Internal-Token` validado por `SHA-256` + `subtle.ConstantTimeCompare` (apenas `/healthz` é isento). Cliente `httpAIAgentClient` bloqueia redirects (`http.ErrUseLastResponse`), limita corpo em `1 MiB` e aplica timeouts diferenciados (`5s` `/models`, `95s` `/propose`). Erros `401 INTERNAL_AUTH` são segregados de falhas de credencial do provedor.
+- **Hardening de Egresso (`cmd/llm-egress-proxy`):** substitui `alpine/socat` por proxy HTTP `CONNECT :443` em stdlib Go com *allowlist* estrita (hosts canônicos + `LLM_EXTRA_ALLOWED_HOSTS` validado fail-closed contra wildcards, *userinfo*, paths, *trailing dots* e IPs reservados). `net.Dialer.Control` (com `netip.Addr.Unmap()`) bloqueia loopback, privadas RFC 1918, CGNAT (`100.64.0.0/10`), *link-local* (`169.254.0.0/16`, `fe80::/10`), `::1/128` e ULA (`fc00::/7`) no socket conectado, neutralizando *DNS rebinding* e SSRF. Túnel pós-`Hijack()` aplica deadline de `120s`.
+- **Teto de tokens (`RNF07`):** `DefaultMaxTokens = 1024` aplicado uniformemente no catálogo e em `GeminiClient` (`maxOutputTokens`).
+- **Isolamento de rede em produção:** `ai-agent` reside exclusivamente em `ai-isolated-net` (zero `core-net`, zero `egress-net`, zero `ports`); `llm-egress-proxy` faz ponte apenas entre `ai-isolated-net` e `egress-net` (zero `core-net`, zero `ports`, zero chaves).

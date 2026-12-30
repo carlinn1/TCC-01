@@ -13,7 +13,6 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 	"github.com/carlinn1/tcc-sistema/internal/governance"
-	"github.com/carlinn1/tcc-sistema/internal/llm"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
@@ -37,53 +36,28 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
-	defaultLabel, defaultMode := "IA simulada", "stub"
-	if _, ok := s.llmClient.(*llm.GeminiClient); ok {
-		defaultLabel, defaultMode = "Gemini 2.5 Flash", "live"
+	catalog, err := s.aiClient.ListModels(r.Context())
+	if err != nil {
+		writeAIAgentError(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"default_label": defaultLabel,
-		"mode":          defaultMode,
-		"providers":     s.llmCatalog.Options(),
-	})
+	if catalog.Providers == nil {
+		catalog.Providers = []aiProviderOption{}
+	}
+	writeJSON(w, http.StatusOK, catalog)
 }
 
-func (s *Server) resolveAIRequestClient(req aiAnalyzeReq) (llm.Client, int, string) {
-	if req.Provider == "" && req.Model == "" {
-		return s.llmClient, 0, ""
-	}
-	client, err := s.llmCatalog.Client(req.Provider, req.Model)
-	if err == nil {
-		return client, 0, ""
-	}
-	status := http.StatusBadRequest
-	if err == llm.ErrMissingProviderKey || err == llm.ErrUnavailableModel {
-		status = http.StatusServiceUnavailable
-	}
-	return nil, status, err.Error()
-}
-
-func (s *Server) parseAIAnalyzeRequest(w http.ResponseWriter, r *http.Request) (aiAnalyzeReq, llm.Client, bool) {
+func (s *Server) parseAIAnalyzeRequest(w http.ResponseWriter, r *http.Request) (aiAnalyzeReq, bool) {
 	var req aiAnalyzeReq
 	if err := decodeStrictJSON(w, r, MaxRequestBodyBytes, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid ai analyze payload")
-		return req, nil, false
+		return req, false
 	}
 	if req.Mode != "summary" && req.Mode != "draft_risk" && req.Mode != "what_if" {
 		writeErr(w, http.StatusBadRequest, "invalid ai analysis mode")
-		return req, nil, false
+		return req, false
 	}
-	client, status, msg := s.resolveAIRequestClient(req)
-	if status != 0 {
-		writeErr(w, status, msg)
-		return req, nil, false
-	}
-	return req, client, true
-}
-
-type governedAIRunInput struct {
-	req    aiAnalyzeReq
-	client llm.Client
+	return req, true
 }
 
 func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +66,7 @@ func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
-	req, client, ok := s.parseAIAnalyzeRequest(w, r)
+	req, ok := s.parseAIAnalyzeRequest(w, r)
 	if !ok {
 		return
 	}
@@ -101,13 +75,13 @@ func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Mode == "summary" {
-		s.handleAITacticalSummary(w, r, client)
+		s.handleAITacticalSummary(w, r, req)
 		return
 	}
-	s.runGovernedAIAnalysis(w, r, governedAIRunInput{req: req, client: client})
+	s.runGovernedAIAnalysis(w, r, req)
 }
 
-func (s *Server) runGovernedAIAnalysis(w http.ResponseWriter, r *http.Request, run governedAIRunInput) {
+func (s *Server) runGovernedAIAnalysis(w http.ResponseWriter, r *http.Request, req aiAnalyzeReq) {
 	projectID := r.PathValue("projectID")
 	tasks, err := s.summaryTasks(r)
 	if err != nil {
@@ -115,9 +89,12 @@ func (s *Server) runGovernedAIAnalysis(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	sysPrompt := `Return ONLY a single raw JSON object (no markdown, no code fences, no extra keys) matching: {"action_type":"GENERATE_STATUS_SUMMARY","summary_text":"<concise Portuguese tactical analysis <= 240 chars>"}. Allowed action_type values: GENERATE_STATUS_SUMMARY (for mode=summary), CREATE_DRAFT_RISK (for mode=draft_risk), UPDATE_TASK_ESTIMATES (for mode=what_if).`
-	rawResp, err := run.client.GenerateJSON(r.Context(), sysPrompt, formatAllowlistPrompt(run.req.Mode, tasks))
+	rawResp, err := s.aiClient.Propose(r.Context(), aiProposeReq{
+		ProjectID: projectID, Provider: req.Provider, Model: req.Model,
+		SystemPrompt: sysPrompt, UserPrompt: formatAllowlistPrompt(req.Mode, tasks),
+	})
 	if err != nil {
-		writeAIProviderError(w, err)
+		writeAIAgentError(w, err)
 		return
 	}
 	decision := governance.ClassifyProposal([]byte(rawResp), governance.EvalContext{})
@@ -125,7 +102,7 @@ func (s *Server) runGovernedAIAnalysis(w http.ResponseWriter, r *http.Request, r
 	_ = json.Unmarshal([]byte(rawResp), &parsed)
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	if decision.Status != "REJECTED" {
-		in := aiPersistInput{projectID: projectID, actorID: claims.Sub, mode: run.req.Mode, parsed: parsed, decision: decision, tasks: tasks}
+		in := aiPersistInput{projectID: projectID, actorID: claims.Sub, mode: req.Mode, parsed: parsed, decision: decision, tasks: tasks}
 		if code, msg := s.persistAIAnalysisOutput(r.Context(), in); code != 0 {
 			writeErr(w, code, msg)
 			return
@@ -267,23 +244,43 @@ func (s *Server) insertDraftRiskPG(ctx context.Context, in aiPGInsertInput) (int
 	return 0, ""
 }
 
-func writeAIProviderError(w http.ResponseWriter, err error) {
-	status := http.StatusBadGateway
-	message := "O provedor devolveu uma resposta incompleta ou inválida."
-	var upstream *llm.UpstreamError
+func writeAIAgentError(w http.ResponseWriter, err error) {
+	var ae *aiAgentError
 	var networkError net.Error
 	switch {
-	case errors.As(err, &upstream):
-		status, message = aiUpstreamFailure(upstream.Status)
+	case errors.As(err, &ae):
+		status, msg := mapAIAgentErrorCode(ae)
+		writeErr(w, status, msg)
 	case errors.As(err, &networkError) && networkError.Timeout():
-		status = http.StatusGatewayTimeout
-		message = "O modelo excedeu o tempo de resposta. Tente novamente ou selecione um modelo mais rápido."
+		writeErr(w, http.StatusGatewayTimeout, "O serviço de IA excedeu o tempo de resposta. Tente novamente.")
+	default:
+		writeErr(w, http.StatusBadGateway, "Serviço interno de IA indisponível.")
 	}
-	writeErr(w, status, message)
+}
+
+func mapAIAgentErrorCode(ae *aiAgentError) (int, string) {
+	switch ae.ErrorCode {
+	case "INTERNAL_AUTH":
+		return http.StatusBadGateway, "Falha de autenticação interna com o serviço de IA."
+	case "UNKNOWN_MODEL":
+		return http.StatusBadRequest, "provedor ou modelo de IA inválido"
+	case "UNAVAILABLE_MODEL":
+		return http.StatusServiceUnavailable, "modelo indisponível neste provedor"
+	case "MISSING_PROVIDER_KEY":
+		return http.StatusServiceUnavailable, "provedor de IA sem chave configurada"
+	case "RATE_LIMITED":
+		return http.StatusTooManyRequests, "AI rate limit exceeded (max 6 calls/min per project)"
+	case "INVALID_REQUEST", "MISSING_PROJECT_ID":
+		return http.StatusBadRequest, "invalid ai analyze payload"
+	default:
+		return aiUpstreamFailure(ae.UpstreamStatus)
+	}
 }
 
 func aiUpstreamFailure(status int) (int, string) {
 	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return http.StatusBadGateway, "O provedor recusou os parâmetros enviados para este modelo."
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return http.StatusBadGateway, "O provedor recusou a credencial ou o acesso a esse modelo."
 	case http.StatusPaymentRequired:
@@ -296,8 +293,6 @@ func aiUpstreamFailure(status int) (int, string) {
 		return http.StatusGatewayTimeout, "O modelo excedeu o tempo de resposta no provedor."
 	case http.StatusServiceUnavailable:
 		return http.StatusServiceUnavailable, "O modelo está temporariamente indisponível no provedor."
-	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		return http.StatusBadGateway, "O provedor recusou o formato ou os parâmetros desta requisição."
 	default:
 		return http.StatusBadGateway, "O provedor não conseguiu concluir a geração."
 	}
@@ -310,10 +305,4 @@ func formatAllowlistPrompt(mode string, tasks []domain.Task) string {
 		b.WriteString(t.ExternalKey + ": " + governance.SanitizeTitle(t.TitleSanitized) + "\n")
 	}
 	return b.String()
-}
-
-func defaultStubLLM() llm.Client {
-	return llm.StubClient{
-		Response: `{"action_type":"GENERATE_STATUS_SUMMARY","summary_text":"Cronograma monitorado sob governança fail-closed. Nenhuma mutação direta aplicada."}`,
-	}
 }

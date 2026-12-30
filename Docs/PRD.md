@@ -49,9 +49,10 @@ O **Gêmeo Digital Governado** apoia gestores de software no acompanhamento tát
 
 ---
 
-## 4. Provedores de LLM Suportados (`E07` / `E10`)
-- **Experimento confirmatório (Dimensão 5 — `E10`):** Modelo único **Llama-3** (`temperature = 0.0`) via adapter compatível com API OpenAI/Ollama.
-- **Desenvolvimento e testes integrados:** Suporte adicional via *adapter* para **Gemini 2.5 Flash** (`temperature = 0.0`, camada gratuita, chave enviada via header `x-goog-api-key`) e *stub* determinístico em testes automatizados (CI/TDD).
+## 4. Provedores de LLM Suportados (`E07` / `E10` — `DEC-2`)
+- **Experimento confirmatório (Dimensão 5 — `E10`):** Modelo único **Llama-3** (`temperature = 0.0`) via adapter compatível com API OpenAI/Ollama (`OLLAMA_BASE_URL`, `OLLAMA_API_KEY`, `LLAMA3_MODEL`).
+- **Adaptador operacional no MVP (`Tática`, exclusivo dentro do `ai-agent`):** **Gemini 2.5 Flash** (`temperature = 0.0`, camada gratuita, chave enviada via header `x-goog-api-key`, auto-selecionado quando `LLM_PROVIDER` está vazio e `GEMINI_API_KEY` está configurada), catálogo operacional opcional (NVIDIA, Groq e OpenRouter exclusivamente com nomes canônicos `*_API_KEY`) e *stub* determinístico em testes automatizados (CI/TDD).
+- **Isolamento estrito (Issue `#3`):** `core-pm` **não recebe** chaves nem importa `internal/llm`; toda inferência trafega por `core-pm` → `ai-agent` (M2M `X-Internal-Token` SHA-256 em tempo constante) → `llm-egress-proxy` (allowlist TLS HTTP `CONNECT`, `max_tokens = 1024`).
 
 ---
 

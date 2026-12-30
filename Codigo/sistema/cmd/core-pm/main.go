@@ -31,12 +31,23 @@ func buildCorePMHandler(apiSrv *api.Server, allowedOrigin string) http.Handler {
 	return withSecurityAndCORS(mux, allowedOrigin)
 }
 
-func logLLMMode() {
-	if strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) != "" {
-		log.Println("[core-pm] LLM provider: gemini-2.5-flash (live)")
+func logAIAgentMode(dbURL string) {
+	aiURL := strings.TrimSpace(os.Getenv("AI_AGENT_URL"))
+	aiToken := strings.TrimSpace(os.Getenv("AI_AGENT_INTERNAL_TOKEN"))
+	if dbURL != "" && aiURL == "" {
+		log.Fatal("[core-pm] AI_AGENT_URL is required when DATABASE_URL is configured (fail-closed)")
+	}
+	if (dbURL != "" || aiURL != "") && len(aiToken) < 32 {
+		log.Fatal("[core-pm] AI_AGENT_INTERNAL_TOKEN must be >= 32 characters when DATABASE_URL or AI_AGENT_URL is configured")
+	}
+	if aiURL != "" {
+		if _, err := api.NewHTTPAIAgentClient(aiURL, aiToken); err != nil {
+			log.Fatalf("[core-pm] invalid AI_AGENT_URL/token configuration (fail-closed): %v", err)
+		}
+		log.Printf("[core-pm] AI delegated to isolated ai-agent at %s", aiURL)
 		return
 	}
-	log.Println("[core-pm] LLM provider: deterministic stub (set GEMINI_API_KEY in Codigo/sistema/.env for live Gemini 2.5 Flash)")
+	log.Println("[core-pm] AI_AGENT_URL not set; using offline stub (dev/test mode)")
 }
 
 func main() {
@@ -53,7 +64,7 @@ func main() {
 	}
 	userStore, cleanup := initUserStore(dbURL)
 	defer cleanup()
-	logLLMMode()
+	logAIAgentMode(dbURL)
 
 	apiSrv := api.NewServerWithUsers(api.NewStore(), userStore, verifier)
 	autoSyncCtx, stopAutoSync := context.WithCancel(context.Background())

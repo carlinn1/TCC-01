@@ -45,17 +45,15 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      ai-agent:
+        condition: service_healthy
     environment:
       PORT: 8080
       DATABASE_URL: postgres://${APP_DB_USER:-gdg_app_login}:${APP_DB_PASSWORD:?set APP_DB_PASSWORD (URL-safe, e.g. openssl rand -hex 24)}@postgres:5432/${POSTGRES_DB:-gdg_tcc2}?sslmode=disable
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?set SECRETS_ENCRYPTION_KEY}
       AI_AGENT_URL: http://ai-agent:8090
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-${GEMINI_API:-}}
-      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-${NVIDIA_BUILD_API:-}}
-      GROQ_API_KEY: ${GROQ_API_KEY:-${GROQ:-}}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-${OPEN_ROUTER:-}}
-      LLM_PROVIDER: ${LLM_PROVIDER:-stub}
+      AI_AGENT_INTERNAL_TOKEN: ${AI_AGENT_INTERNAL_TOKEN:?set AI_AGENT_INTERNAL_TOKEN (min 32 chars, e.g. openssl rand -hex 24)}
     ports:
       - "8080:8080"
     networks:
@@ -83,18 +81,33 @@ services:
       context: .
       dockerfile: Dockerfile.ai-agent
     container_name: gdg-ai-agent
+    depends_on:
+      llm-egress-proxy:
+        condition: service_healthy
     environment:
       PORT: 8090
-      LLM_PROVIDER: ${LLM_PROVIDER:-stub}
-      LLM_PROXY_URL: http://llm-egress-proxy:8443
+      AI_AGENT_INTERNAL_TOKEN: ${AI_AGENT_INTERNAL_TOKEN:?set AI_AGENT_INTERNAL_TOKEN (min 32 chars, e.g. openssl rand -hex 24)}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
+      LLAMA3_MODEL: ${LLAMA3_MODEL:-}
+      HTTPS_PROXY: http://llm-egress-proxy:8443
+      NO_PROXY: localhost,127.0.0.1
     networks:
       - ai-isolated-net
 
   llm-egress-proxy:
-    image: alpine/socat:1.8.0.1
+    build:
+      context: .
+      dockerfile: Dockerfile.llm-egress-proxy
     container_name: gdg-llm-egress-proxy
-    command: ["TCP-LISTEN:8443,fork,reuseaddr", "TCP:${LLM_UPSTREAM_HOST:-generativelanguage.googleapis.com}:${LLM_UPSTREAM_PORT:-443}"]
+    environment:
+      PORT: 8443
+      LLM_EXTRA_ALLOWED_HOSTS: ${LLM_EXTRA_ALLOWED_HOSTS:-}
     networks:
       - ai-isolated-net
       - egress-net

@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -14,26 +14,63 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/llm"
 )
 
-// AI Agent Service (ai-isolated-net): zero SQL drivers, zero DB credentials (TM-02 / GF-09).
+const (
+	minInternalTokenLen = 32
+	upstreamLLMTimeout  = 90 * time.Second
+)
+
+type agentState struct {
+	defaultClient llm.Client
+	defaultLabel  string
+	defaultMode   string
+	catalog       llm.Catalog
+	limiter       *llm.RateLimiter
+	tokenHash     [32]byte
+}
+
+func validateInternalToken(raw string) (string, error) {
+	token := strings.TrimSpace(raw)
+	if len(token) < minInternalTokenLen {
+		return "", fmt.Errorf("AI_AGENT_INTERNAL_TOKEN must be >= %d characters (fail-closed)", minInternalTokenLen)
+	}
+	return token, nil
+}
+
+// AI Agent Service (ai-isolated-net): zero SQL drivers, zero DB credentials (BDD-03 / TM-02).
 func main() {
-	port := envOrDefault("PORT", "8081")
-	client, err := buildLLMClient()
+	token, err := validateInternalToken(os.Getenv("AI_AGENT_INTERNAL_TOKEN"))
+	if err != nil {
+		log.Fatalf("[ai-agent] %v", err)
+	}
+	client, label, mode, err := resolveDefaultLLM()
 	if err != nil {
 		log.Fatalf("[ai-agent] init llm client: %v", err)
 	}
-	limiter := llm.NewRateLimiter(llm.MaxCallsPerMinute, nil)
+	log.Printf("[ai-agent] default LLM: %s (mode=%s)", label, mode)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok","service":"ai-agent"}`))
-	})
-	mux.HandleFunc("POST /internal/v1/propose", handlePropose(client, limiter))
+	st := &agentState{
+		defaultClient: client,
+		defaultLabel:  label,
+		defaultMode:   mode,
+		catalog:       llm.NewCatalog(),
+		limiter:       llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
+		tokenHash:     hashInternalToken(token),
+	}
+	port := envOrDefault("PORT", "8090")
+	srv := &http.Server{
+		Addr:              "0.0.0.0:" + port,
+		Handler:           st.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      105 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	serveGraceful(srv)
+}
 
-	srv := &http.Server{Addr: "0.0.0.0:" + port, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+func serveGraceful(srv *http.Server) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-
 	go func() {
 		log.Printf("[ai-agent] listening on %s", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -47,47 +84,47 @@ func main() {
 	log.Println("[ai-agent] shutdown complete")
 }
 
-func buildLLMClient() (llm.Client, error) {
-	switch strings.ToLower(envOrDefault("LLM_PROVIDER", "stub")) {
-	case "gemini":
-		return llm.NewGeminiClient(llm.HTTPConfig{
-			BaseURL: envOrDefault("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com"),
-			APIKey:  os.Getenv("GEMINI_API_KEY"),
-			Model:   envOrDefault("GEMINI_MODEL", "gemini-2.5-flash"),
-		})
-	case "llama3":
-		return llm.NewOpenAICompatClient(llm.HTTPConfig{
-			BaseURL: envOrDefault("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
-			APIKey:  os.Getenv("OLLAMA_API_KEY"),
-			Model:   envOrDefault("LLAMA3_MODEL", "llama3"),
-		})
-	default:
-		return llm.StubClient{Response: `{"action_type":"GENERATE_STATUS_SUMMARY","summary_text":"Status estável."}`}, nil
+// resolveDefaultLLM honors explicit LLM_PROVIDER and auto-selects Gemini when empty with GEMINI_API_KEY (GF-03).
+func resolveDefaultLLM() (llm.Client, string, string, error) {
+	provider := strings.ToLower(strings.TrimSpace(os.Getenv("LLM_PROVIDER")))
+	geminiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	if provider == "" {
+		if geminiKey != "" {
+			provider = "gemini"
+			log.Println("[ai-agent] LLM_PROVIDER empty with GEMINI_API_KEY set; auto-selecting gemini (GF-03)")
+		} else {
+			provider = "stub"
+		}
 	}
+	return buildClientForProvider(provider, geminiKey)
 }
 
-func handlePropose(client llm.Client, limiter *llm.RateLimiter) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			ProjectID    string `json:"project_id"`
-			SystemPrompt string `json:"system_prompt"`
-			UserPrompt   string `json:"user_prompt"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		if !limiter.Allow(req.ProjectID) {
-			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
-			return
-		}
-		out, err := client.GenerateJSON(r.Context(), req.SystemPrompt, req.UserPrompt)
-		if err != nil {
-			http.Error(w, "llm upstream error", http.StatusBadGateway)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(out))
+func buildClientForProvider(provider, geminiKey string) (llm.Client, string, string, error) {
+	switch provider {
+	case "gemini":
+		model := envOrDefault("GEMINI_MODEL", "gemini-2.5-flash")
+		cli, err := llm.NewGeminiClient(llm.HTTPConfig{
+			BaseURL:   envOrDefault("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com"),
+			APIKey:    geminiKey,
+			Model:     model,
+			MaxTokens: llm.DefaultMaxTokens,
+			Timeout:   upstreamLLMTimeout,
+		})
+		return cli, "Gemini 2.5 Flash", "live", err
+	case "llama3":
+		model := envOrDefault("LLAMA3_MODEL", "llama3")
+		cli, err := llm.NewOpenAICompatClient(llm.HTTPConfig{
+			BaseURL:   envOrDefault("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
+			APIKey:    strings.TrimSpace(os.Getenv("OLLAMA_API_KEY")),
+			Model:     model,
+			MaxTokens: llm.DefaultMaxTokens,
+			Timeout:   upstreamLLMTimeout,
+		})
+		return cli, fmt.Sprintf("Llama-3 (%s)", model), "live", err
+	case "stub":
+		return llm.StubClient{Response: `{"action_type":"GENERATE_STATUS_SUMMARY","summary_text":"Status estável."}`}, "IA simulada", "stub", nil
+	default:
+		return nil, "", "", fmt.Errorf("unknown LLM_PROVIDER %q (allowed: gemini, llama3, stub)", provider)
 	}
 }
 

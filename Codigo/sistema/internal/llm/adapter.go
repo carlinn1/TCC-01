@@ -84,20 +84,19 @@ type HTTPConfig struct {
 	Timeout         time.Duration
 	MaxTokens       int
 	DisableThinking bool
+	Transport       http.RoundTripper // optional; defaults to http.DefaultTransport (ProxyFromEnvironment)
 }
 
-func newHardenedHTTPClient(timeout time.Duration) *http.Client {
+func newHardenedHTTPClient(timeout time.Duration, transport http.RoundTripper) *http.Client {
 	if timeout <= 0 {
 		timeout = DefaultHTTPTimeout
 	}
 	return &http.Client{
-		Timeout: timeout,
-		// GF-06: block cross-host redirects to prevent SSRF
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-				return errors.New("cross-host redirect blocked")
-			}
-			return nil
+		Timeout:   timeout,
+		Transport: transport,
+		// GF-08: block all redirects so API keys and Authorization headers never leak or downgrade to HTTP.
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
 }
@@ -143,7 +142,7 @@ func NewOpenAICompatClient(cfg HTTPConfig) (*OpenAICompatClient, error) {
 	if cfg.MaxTokens <= 0 {
 		cfg.MaxTokens = DefaultMaxTokens
 	}
-	return &OpenAICompatClient{cfg: cfg, client: newHardenedHTTPClient(cfg.Timeout)}, nil
+	return &OpenAICompatClient{cfg: cfg, client: newHardenedHTTPClient(cfg.Timeout, cfg.Transport)}, nil
 }
 
 // GenerateJSON calls /v1/chat/completions with deterministic sampling.
@@ -164,6 +163,10 @@ func (c *OpenAICompatClient) GenerateJSON(ctx context.Context, systemPrompt, use
 	if err != nil {
 		return "", err
 	}
+	return parseOpenAIContent(raw)
+}
+
+func parseOpenAIContent(raw []byte) (string, error) {
 	var resp struct {
 		Error *struct {
 			Code json.RawMessage `json:"code"`
@@ -221,7 +224,10 @@ func NewGeminiClient(cfg HTTPConfig) (*GeminiClient, error) {
 	if cfg.Model == "" {
 		cfg.Model = "gemini-2.5-flash"
 	}
-	return &GeminiClient{cfg: cfg, client: newHardenedHTTPClient(cfg.Timeout)}, nil
+	if cfg.MaxTokens <= 0 {
+		cfg.MaxTokens = DefaultMaxTokens
+	}
+	return &GeminiClient{cfg: cfg, client: newHardenedHTTPClient(cfg.Timeout, cfg.Transport)}, nil
 }
 
 // GenerateJSON calls Gemini generateContent with x-goog-api-key header (never in URL — GF-06).
@@ -232,7 +238,7 @@ func (g *GeminiClient) GenerateJSON(ctx context.Context, systemPrompt, userPromp
 		"contents":          []map[string]any{{"role": "user", "parts": []map[string]string{{"text": userPrompt}}}},
 		"generationConfig": map[string]any{
 			"temperature":      0.0,
-			"maxOutputTokens":  DefaultMaxTokens,
+			"maxOutputTokens":  g.cfg.MaxTokens,
 			"responseMimeType": "application/json",
 		},
 	}

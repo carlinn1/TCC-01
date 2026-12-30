@@ -9,7 +9,6 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 	"github.com/carlinn1/tcc-sistema/internal/governance"
-	"github.com/carlinn1/tcc-sistema/internal/llm"
 )
 
 const summaryAction = "GENERATE_STATUS_SUMMARY"
@@ -43,7 +42,15 @@ func writeSummaryResponse(w http.ResponseWriter, in summaryRespInput) {
 	})
 }
 
-func (s *Server) handleAITacticalSummary(w http.ResponseWriter, r *http.Request, client llm.Client) {
+func resolveSummarySelection(raw string, facts []summaryFact) ([]string, string) {
+	selected, valid := selectSummaryFacts(raw, facts)
+	if valid {
+		return selected, ""
+	}
+	return []string{facts[0].Text, facts[1].Text}, "O modelo devolveu uma seleção inválida. O servidor usou os fatos padrão do projeto."
+}
+
+func (s *Server) handleAITacticalSummary(w http.ResponseWriter, r *http.Request, req aiAnalyzeReq) {
 	projectID := r.PathValue("projectID")
 	tasks, err := s.summaryTasks(r)
 	if err != nil {
@@ -56,17 +63,15 @@ func (s *Server) handleAITacticalSummary(w http.ResponseWriter, r *http.Request,
 	}
 	facts := taskSummaryFacts(tasks)
 	input, _ := json.Marshal(facts)
-	raw, err := client.GenerateJSON(r.Context(), summarySelectionPrompt, string(input))
+	raw, err := s.aiClient.Propose(r.Context(), aiProposeReq{
+		ProjectID: projectID, Provider: req.Provider, Model: req.Model,
+		SystemPrompt: summarySelectionPrompt, UserPrompt: string(input),
+	})
 	if err != nil {
-		writeAIProviderError(w, err)
+		writeAIAgentError(w, err)
 		return
 	}
-	selected, valid := selectSummaryFacts(raw, facts)
-	var notice string
-	if !valid {
-		selected = []string{facts[0].Text, facts[1].Text}
-		notice = "O modelo devolveu uma seleção inválida. O servidor usou os fatos padrão do projeto."
-	}
+	selected, notice := resolveSummarySelection(raw, facts)
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	if _, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "AI_SUMMARY_GENERATED", payloadCanonical: `{"mode":"summary","category":1}`}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
