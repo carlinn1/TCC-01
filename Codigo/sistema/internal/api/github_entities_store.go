@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/carlinn1/tcc-sistema/internal/domain"
@@ -32,17 +33,7 @@ type StoredCommit struct {
 }
 
 // SimulationHistoryEntry powers the Previsto x Real chart (non-partial BASELINE runs only).
-type SimulationHistoryEntry struct {
-	ID         string    `json:"id"`
-	ProjectID  string    `json:"project_id"`
-	TargetDays float64   `json:"target_days"`
-	TCPM       float64   `json:"t_cpm"`
-	P50        float64   `json:"p50"`
-	P85        float64   `json:"p85"`
-	P95        float64   `json:"p95"`
-	IsPartial  bool      `json:"is_partial"`
-	CreatedAt  time.Time `json:"created_at"`
-}
+type SimulationHistoryEntry = storage.SimulationHistoryRow
 
 // ActivityItem is a unified entry for the project timeline screen.
 type ActivityItem struct {
@@ -98,31 +89,69 @@ func mapPGCIRuns(rows []storage.CIRunStorageRecord) []githubsync.CIRunRecord {
 	return out
 }
 
-func (s *Server) loadProjectGitHubEntities(ctx context.Context, projectID string) ([]StoredPullRequest, []StoredCommit, []githubsync.CIRunRecord) {
-	if ep, ok := s.pg.(githubEntitiesPersister); ok {
-		prRows, prErr := ep.ListGitHubPullRequests(ctx, projectID)
-		cmRows, cmErr := ep.ListGitHubCommits(ctx, projectID)
-		ciRows, ciErr := ep.ListCIRuns(ctx, projectID)
-		if prErr == nil && cmErr == nil && ciErr == nil && (len(prRows) > 0 || len(cmRows) > 0 || len(ciRows) > 0) {
-			return mapPGPRs(prRows), mapPGCommits(cmRows), mapPGCIRuns(ciRows)
+func (s *Server) loadProjectGitHubEntitiesPG(ctx context.Context, ep githubEntitiesPersister, projectID string) ([]StoredPullRequest, []StoredCommit, []githubsync.CIRunRecord, error) {
+	prRows, err := ep.ListGitHubPullRequests(ctx, projectID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cmRows, err := ep.ListGitHubCommits(ctx, projectID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ciRows, err := ep.ListCIRuns(ctx, projectID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return mapPGPRs(prRows), mapPGCommits(cmRows), mapPGCIRuns(ciRows), nil
+}
+
+func (s *Server) loadProjectGitHubEntities(ctx context.Context, projectID string) ([]StoredPullRequest, []StoredCommit, []githubsync.CIRunRecord, error) {
+	if s.pg != nil {
+		ep, ok := s.pg.(githubEntitiesPersister)
+		if !ok {
+			return nil, nil, nil, errors.New("github entities persistence unavailable")
 		}
+		return s.loadProjectGitHubEntitiesPG(ctx, ep, projectID)
 	}
 	s.store.mu.RLock()
 	defer s.store.mu.RUnlock()
 	return append([]StoredPullRequest(nil), s.store.pullRequests[projectID]...),
 		append([]StoredCommit(nil), s.store.commits[projectID]...),
-		append([]githubsync.CIRunRecord(nil), s.store.ciRuns[projectID]...)
+		append([]githubsync.CIRunRecord(nil), s.store.ciRuns[projectID]...),
+		nil
 }
 
-func (s *Server) recordSimulationHistory(projectID string, proj domain.Project, res simulation.Result) {
+type simHistoryInput struct {
+	projectID  string
+	proj       domain.Project
+	res        simulation.Result
+	seed       int64
+	iterations int
+	isPartial  bool
+}
+
+func (s *Server) recordSimulationHistory(ctx context.Context, in simHistoryInput) error {
+	if s.pg != nil {
+		gp, ok := s.pg.(governancePersister)
+		if !ok {
+			return errors.New("governance persistence unavailable")
+		}
+		return gp.RecordSimulationResult(ctx, storage.SimulationPersistInput{
+			JobID: newUUIDv4(), ScenarioID: newUUIDv4(), ProjectID: in.projectID,
+			BaseStateVersion: max(in.proj.StateVersion, 1), Seed: in.seed, Iterations: in.iterations,
+			IsPartial: in.isPartial, TCPM: in.res.TCPM, MeanF: in.res.MeanF,
+			P50: in.res.P50, P85: in.res.P85, P95: in.res.P95, CritIndices: in.res.CritIndices,
+		})
+	}
 	entry := SimulationHistoryEntry{
-		ID: newUUIDv4(), ProjectID: projectID, TargetDays: proj.TargetDays,
-		TCPM: res.TCPM, P50: res.P50, P85: res.P85, P95: res.P95,
-		IsPartial: false, CreatedAt: time.Now().UTC(),
+		ID: newUUIDv4(), ProjectID: in.projectID, TargetDays: in.proj.TargetDays,
+		TCPM: in.res.TCPM, P50: in.res.P50, P85: in.res.P85, P95: in.res.P95,
+		IsPartial: in.isPartial, CreatedAt: time.Now().UTC(),
 	}
 	s.store.mu.Lock()
-	s.store.simHistory[projectID] = append(s.store.simHistory[projectID], entry)
+	s.store.simHistory[in.projectID] = append(s.store.simHistory[in.projectID], entry)
 	s.store.mu.Unlock()
+	return nil
 }
 
 func nonNilSlice[T any](in []T) []T {

@@ -36,7 +36,7 @@ flowchart LR
 
 ---
 
-## 3. Esquema Relacional (PostgreSQL 16 — 19 Tabelas / 8 Migrações `001..008`)
+## 3. Esquema Relacional (PostgreSQL 16 — 19 Tabelas de Domínio + 1 Tabela Técnica `schema_migrations` / Migrações `001..009`)
 
 | Camada | Tabela | Chaves & Invariantes Críticos |
 | :--- | :--- | :--- |
@@ -51,14 +51,22 @@ flowchart LR
 | **Rastreabilidade** | `project_events` | PK `id`, FKs `project_id`, `task_id`; `delivery_id` (`UNIQUE`), `event_type`, `payload_meta` (`JSONB` sem PII), `observed_at`. |
 | **Auditoria** | `audit_logs` | PK `id` (`BIGSERIAL`), FK `project_id`; `prev_hash`, `hash` (SHA-256), `UNIQUE (project_id, prev_hash)`; `UPDATE`/`DELETE` revogados + trigger `BEFORE INSERT` com `pg_advisory_xact_lock(project_id)`. |
 | **Auditoria** | `audit_anchors` | PK `anchor_id`, FK `log_id`; `head_hash`, `anchored_at`, `auth_scheme` (`ED25519`), `signature`, `external_uri`. |
-| **Identidade (MVP)** | `users` | PK `id` (UUID); `email` (`UNIQUE`), `password_hash` (`bcrypt`), `full_name`, `role` global mínimo (`AUDITOR`), `avatar_data_url` ($\le 1$ MB), vínculos OAuth 2.0 `github_id`, `github_username`, `github_token_enc` (AES-256-GCM) e `google_sub` (`004`). |
+| **Identidade (MVP)** | `users` | PK `id` (UUID); `email` (`UNIQUE`), `password_hash` (`bcrypt`), `full_name`, `role` global mínimo (`AUDITOR`), `avatar_data_url` ($\le 1$ MB), vínculos OAuth 2.0 `github_id`, `github_username`, `github_token_encrypted` (AES-256-GCM) e `google_sub` (`004`). |
 | **Identidade (MVP)** | `project_members` | PK `(project_id, user_id)`; `role` por projeto (`MANAGER`, `DEVELOPER`, `AUDITOR`) derivado do GitHub ou atribuído pelo Gestor com trava *Last-Manager*, isolamento anti-IDOR e proteção imutável do titular do repositório (`is_repo_owner`). |
 | **Integração (MVP)** | `project_github_integrations` | PK `project_id`; `repo_owner`, `repo_name` (índice parcial único em projetos ativos), `access_token_enc` e `webhook_secret_enc` (AES-256-GCM), `sync_status` e sincronização idempotente UUID v5 (`RFC 4122`). |
 | **Notificações** | `project_notifications` | PK `id` (UUID), FKs `project_id`, `recipient_id` (`006`); convites governados (`invited_role`, `status`), leitura/resposta/exclusão restritas a `recipient_id` (anti-IDOR). |
 | **Fluxo GitHub** | `github_pull_requests` | PK `id`, `UNIQUE (project_id, number)` (`007`); `title`, `state`, `author_login`, `reviewers` (`JSONB`), `merged_by_login`, `linked_issue_number`, FK opcional `task_id` (visível apenas a membros do projeto). |
 | **Fluxo GitHub** | `github_commits` | PK `(project_id, sha)` (`007`); `message_sanitized` (sem *trailers* pessoais/e-mails), `author_login`, `branch`, `committed_at`, FK opcional `task_id`. |
 | **Fluxo GitHub** | `ci_runs` | PK `id`, `UNIQUE (project_id, run_id, attempt)` (`007`); `workflow_name`, `conclusion`, `attempt`, `started_at`, `completed_at`, `html_url`. |
-| **Fluxo GitHub** | `github_sync_cursors` | PK `(project_id, resource)` (`007`); cotas primárias e cursores de paginação por recurso da API REST do GitHub. |
+| **Fluxo GitHub** | `github_sync_cursors` | PK `(project_id, resource, branch)` (`007`); cotas primárias e cursores de paginação por recurso da API REST do GitHub. |
+
+> **Tabela técnica de controle (fora das 19 de domínio):** `schema_migrations (version TEXT PRIMARY KEY, checksum_sha256 CHAR(64) NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`, gerenciada exclusivamente pelo runner `cmd/migrate` com `pg_advisory_xact_lock`, checksum SHA-256 *fail-closed* e `REVOKE ALL` para `PUBLIC`, `gdg_app` e `gdg_app_login`.
+
+### Separação de Privilégios, Persistência 100% PG16 & Caches Voláteis (Issue `#4`)
+- **Separação de papéis:** `cmd/migrate` executa com credencial owner/migração (`MIGRATION_DATABASE_URL`, ex.: `gdg_migrator`/`gdg_admin`), aplica `migrations/001..009` de forma idempotente (com detecção de *baseline* para volumes pré-existentes; `009` só entra no *baseline* se `gdg_app_login` existir **e** `fn_audit_logs_chain_insert` tiver `prosecdef = true`) e define/rotaciona a senha de `gdg_app_login` via `set_config(..., true)` + `DO $$ EXECUTE format(...) $$` na mesma transação (sem senha hardcoded em SQL nem log de segredos).
+- **Runtime restrito (`gdg_app_login IN ROLE gdg_app`):** `core-pm` e `sim-worker` operam estritamente como `gdg_app_login` (`NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`). A `009_gdg_app_login_and_grants.sql` concede DML às **17** tabelas de domínio mutáveis (as 2 tabelas de auditoria recebem apenas `SELECT, INSERT`) e `USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public`, mantém `UPDATE`/`DELETE`/`TRUNCATE` revogados em `audit_logs`/`audit_anchors` e converte `fn_audit_logs_chain_insert()` para `SECURITY DEFINER SET search_path = public, pg_temp` para que o `SELECT ... FOR UPDATE` da cadeia SHA-256 funcione sob `gdg_app`. O `ai-agent` permanece com **zero** driver SQL, credencial ou rota em `core-net`.
+- **Zero *split-brain* (`s.pg != nil`):** todo estado durável (`projects`, `tasks` incluindo as 8 colunas `007`, `dependencies`, `risks`, `simulation_jobs`/`simulation_scenarios`, `ai_proposals`, `draft_risks` com status canônico `DRAFT|PROMOTED|EXPIRED|REJECTED`, `project_github_integrations`, `project_notifications`, `github_pull_requests`, `github_commits`, `ci_runs`, `project_events`, `audit_logs`) é lido e persistido diretamente no PostgreSQL 16 (zero merge ou fallback silencioso em RAM). O modo em memória (`s.store`) atua apenas quando `DATABASE_URL` está ausente (testes unitários / dev offline).
+- **Caches voláteis permitidos em memória (não duráveis):** `s.boards` (TTL 45s GitHub Projects v2 + escopos 10m, Issue `#19`), `s.autoSync` (timers adaptativos, ETags e semáforo, Issue `#36`), `s.oauthNonces` (nonces OAuth efêmeros), `s.syncNameLast` (cooldown 3s, Issue `#20`) e `s.aiLimiter` (6 chamadas/min por projeto).
 
 ---
 
@@ -75,12 +83,15 @@ flowchart LR
 
 ```text
 Codigo/sistema/
-├── docker-compose.yml          # Full-stack: postgres, core-pm, sim-worker, ai-agent, llm-egress-proxy, web
+├── docker-compose.yml          # Full-stack: postgres, migrate, core-pm, sim-worker, ai-agent, llm-egress-proxy, web
+├── docker-compose.production.yml # Overlay produção: migrate, core-pm, sim-worker, web e caddy proxy
+├── Dockerfile.migrate          # Runner one-shot non-root com COPY migrations/ (Go 1.24 → Alpine 3.21)
 ├── Dockerfile.core-pm          # Build multi-stage non-root (Go 1.24 → Alpine 3.21)
 ├── Dockerfile.sim-worker       # Build multi-stage non-root (Go 1.24 → Alpine 3.21)
 ├── Dockerfile.ai-agent         # Build multi-stage non-root isolado (sem drivers SQL)
-├── migrations/                 # SQL das 19 tabelas (001–008), OAuth 2.0, soft delete, notificações, fluxo GitHub e ícone
+├── migrations/                 # SQL das 19 tabelas de domínio (001–008) + roles/grants/SECURITY DEFINER (009)
 ├── cmd/
+│   ├── migrate/                # Runner idempotente com pg_advisory_xact_lock e provisionamento gdg_app_login
 │   ├── core-pm/                # Core PM Service (API REST, OAuth 2.0/JWT/RBAC, Webhooks, Fail-Closed)
 │   ├── sim-worker/             # Simulation Worker (SKIP LOCKED + motor Monte Carlo)
 │   └── ai-agent/               # AI Agent Service (isolado em ai-isolated-net, sem driver SQL)
@@ -100,7 +111,7 @@ Codigo/sistema/
 └── web/                        # Interface Tática (React 19 / TanStack Start, zero mocks) + Dockerfile multi-stage
 ```
 
-## 5. Contrato de Perfil & Backfill OAuth (Issue `#20`)
+## 6. Contrato de Perfil & Backfill OAuth (Issue `#20`)
 - **`auth.SanitizeDisplayName(raw, maxRunes)`:** remove controles ASCII (`< 0x20`, `0x7f`) e caracteres de formato/bidi Unicode (`unicode.Cf`), aplica `strings.TrimSpace` e mede comprimento em runes (`utf8.RuneCountInString`).
 - **`fetchGitHubProfile` / `fetchGoogleUserInfo`:** retornam `RawName` (sanitizado, sem fallback) separado de `Name` (com fallback para `login`/`email`), permitindo que `shouldBackfillDisplayName(currentName, login, email)` preencha `users.name` apenas quando vazio ou igual a `login`, `"@login"` ou prefixo local do e-mail (antes de `syncGitHubAvatarIfEmpty` em `mode=connect`), sem jamais sobrescrever nomes personalizados.
 - **`POST /api/v1/users/me/sync-github-name`:** lê exclusivamente `claims.Sub`, valida `GitHubConnected && GitHubTokenEnc != ""`, decripta via `AES-256-GCM`, consulta `/user` no cliente HTTP hardened (`s.oauthHTTPClient()`), trata `401` do GitHub como `401` amigável orientando reconexão e retorna `422` quando `RawName` estiver vazio no GitHub.

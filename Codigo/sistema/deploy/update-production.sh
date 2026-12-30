@@ -37,7 +37,9 @@ compose() {
     local version=$1
     shift
     local source="$root/releases/$version/Codigo/sistema"
-    TATICA_RELEASE="$version" docker compose --project-name tatica         --env-file "$root/runtime.env"         -f "$source/docker-compose.yml" -f "$source/docker-compose.production.yml" "$@"
+    TATICA_RELEASE="$version" docker compose --project-name tatica \
+        --env-file "$root/runtime.env" \
+        -f "$source/docker-compose.yml" -f "$source/docker-compose.production.yml" "$@"
 }
 
 verify() {
@@ -47,8 +49,10 @@ verify() {
     '
 }
 
-compose "$revision" build core-pm web
-if compose "$revision" up -d --no-build --wait --wait-timeout 120 postgres core-pm web proxy &&
+compose "$revision" build migrate core-pm sim-worker web
+# migrate executes exactly once via depends_on (service_completed_successfully).
+# Migration 009 is forward-only and additive, keeping rollback compatible with previous revisions.
+if compose "$revision" up -d --no-build --wait --wait-timeout 120 postgres migrate core-pm sim-worker web proxy &&
     verify "$revision"; then
     ln -sfn "releases/$revision" "$root/current"
     printf 'Tática ativa na revisão %s\n' "$revision"

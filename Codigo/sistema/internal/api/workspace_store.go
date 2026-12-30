@@ -21,11 +21,39 @@ type WorkspacePersister interface {
 	ListDependencies(ctx context.Context, projectID string) ([]domain.Dependency, error)
 	UpsertGitHubIntegration(ctx context.Context, rec storage.GitHubIntegrationRecord) error
 	GetGitHubIntegration(ctx context.Context, projectID string) (storage.GitHubIntegrationRecord, error)
-	ListAuditLogs(ctx context.Context, projectID string, limit, offset int) ([]audit.LogEntry, error)
+	ListAuditLogs(ctx context.Context, q storage.AuditLogQuery) ([]audit.LogEntry, error)
 	ListAuditAnchors(ctx context.Context, projectID string) ([]storage.AnchorRecord, error)
-	InsertAuditLog(ctx context.Context, projectID, actorID, actionType, payloadCanonical string) error
+	InsertAuditLog(ctx context.Context, in storage.AuditLogInput) error
 	InsertProjectEvent(ctx context.Context, ev storage.ProjectEventRecord) error
 	ListProjectEvents(ctx context.Context, projectID string) ([]storage.ProjectEventRecord, error)
+}
+
+type projectByIDPersister interface {
+	GetProject(ctx context.Context, projectID string) (domain.Project, error)
+}
+
+type taskByIDPersister interface {
+	GetTaskByID(ctx context.Context, projectID, taskID string) (domain.Task, error)
+}
+
+type projectEventIfNewPersister interface {
+	InsertProjectEventIfNew(ctx context.Context, ev storage.ProjectEventRecord) (bool, error)
+}
+
+type auditAppender interface {
+	AppendAuditLog(ctx context.Context, entry audit.LogEntry) (int64, string, error)
+}
+
+type governancePersister interface {
+	RecordSimulationResult(ctx context.Context, in storage.SimulationPersistInput) error
+	ListSimulationHistory(ctx context.Context, projectID string) ([]storage.SimulationHistoryRow, error)
+	LatestBaselineScenarioID(ctx context.Context, projectID string) (string, error)
+	InsertAIProposal(ctx context.Context, p storage.AIProposalStorageRecord) (storage.AIProposalStorageRecord, error)
+	ListAIProposals(ctx context.Context, projectID string) ([]storage.AIProposalStorageRecord, error)
+	DecideAIProposal(ctx context.Context, in storage.ProposalDecisionInput) (storage.AIProposalStorageRecord, error)
+	InsertDraftRisk(ctx context.Context, d storage.DraftRiskStorageRecord) (storage.DraftRiskStorageRecord, error)
+	ListDraftRisks(ctx context.Context, projectID string) ([]storage.DraftRiskStorageRecord, error)
+	DecideDraftRisk(ctx context.Context, in storage.DraftDecisionInput) (storage.DraftRiskStorageRecord, error)
 }
 
 // newUUIDv4 generates an RFC-4122 UUID v4 compatible with PostgreSQL 16 UUID columns (GF-02).

@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/carlinn1/tcc-sistema/internal/auth"
@@ -23,6 +25,24 @@ type NotificationRecord struct {
 }
 
 const (
+	sqlFindPendingNotification = `
+SELECT id
+  FROM project_notifications
+ WHERE project_id = $1
+   AND recipient_id = $2
+   AND status = 'PENDING'
+ ORDER BY created_at DESC
+ LIMIT 1`
+
+	sqlRefreshPendingNotification = `
+UPDATE project_notifications
+   SET role = $2,
+       invited_by = $3,
+       repository = $4,
+       project_name = $5,
+       created_at = $6
+ WHERE id = $1`
+
 	sqlUpsertNotification = `
 INSERT INTO project_notifications (id, project_id, recipient_id, invited_by, repository, project_name, role, status, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -56,10 +76,34 @@ DELETE FROM project_notifications
    AND recipient_id = $2`
 )
 
-// UpsertNotification persists a project invitation in PostgreSQL 16.
-func (r *PostgresRepository) UpsertNotification(ctx context.Context, n NotificationRecord) error {
-	_, err := r.db.ExecContext(ctx, sqlUpsertNotification, n.ID, n.ProjectID, n.RecipientID, n.InvitedByID, n.Repository, n.ProjectName, n.Role, n.Status, n.CreatedAt)
-	return err
+const sqlNotificationLock = `SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))`
+
+// UpsertNotification deduplicates PENDING invites atomically per (project_id, recipient_id) and returns the persisted ID.
+func (r *PostgresRepository) UpsertNotification(ctx context.Context, n NotificationRecord) (string, error) {
+	persistedID := n.ID
+	err := runInTx(ctx, r.db, func(tx DBExecutor) error {
+		if n.Status == "PENDING" {
+			if _, lockErr := tx.ExecContext(ctx, sqlNotificationLock, n.ProjectID, n.RecipientID); lockErr != nil {
+				return lockErr
+			}
+			var existingID string
+			qErr := tx.QueryRowContext(ctx, sqlFindPendingNotification, n.ProjectID, n.RecipientID).Scan(&existingID)
+			if qErr == nil && existingID != "" {
+				persistedID = existingID
+				_, updErr := tx.ExecContext(ctx, sqlRefreshPendingNotification, existingID, n.Role, n.InvitedByID, n.Repository, n.ProjectName, n.CreatedAt)
+				return updErr
+			}
+			if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+				return qErr
+			}
+		}
+		_, insErr := tx.ExecContext(ctx, sqlUpsertNotification, n.ID, n.ProjectID, n.RecipientID, n.InvitedByID, n.Repository, n.ProjectName, n.Role, n.Status, n.CreatedAt)
+		return insErr
+	})
+	if err != nil {
+		return "", err
+	}
+	return persistedID, nil
 }
 
 // ListNotificationsByRecipient returns notifications belonging exclusively to recipientID (anti-IDOR).
@@ -82,9 +126,16 @@ func (r *PostgresRepository) ListNotificationsByProject(ctx context.Context, pro
 	return scanNotifications(rows)
 }
 
+// NotificationStatusUpdate groups fields for UpdateNotificationStatus (R15).
+type NotificationStatusUpdate struct {
+	ID          string
+	Status      string
+	RespondedAt time.Time
+}
+
 // UpdateNotificationStatus updates the status and response timestamp of a notification.
-func (r *PostgresRepository) UpdateNotificationStatus(ctx context.Context, id, status string, respondedAt time.Time) error {
-	_, err := r.db.ExecContext(ctx, sqlUpdateNotificationStatus, id, status, respondedAt)
+func (r *PostgresRepository) UpdateNotificationStatus(ctx context.Context, up NotificationStatusUpdate) error {
+	_, err := r.db.ExecContext(ctx, sqlUpdateNotificationStatus, up.ID, up.Status, up.RespondedAt)
 	return err
 }
 

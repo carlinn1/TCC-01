@@ -41,7 +41,9 @@ type githubRepoAPIItem struct {
 	FullName    string `json:"full_name"`
 	Description string `json:"description"`
 	Private     bool   `json:"private"`
-	Owner       struct{ Login string `json:"login"` } `json:"owner"`
+	Owner       struct {
+		Login string `json:"login"`
+	} `json:"owner"`
 	Permissions struct {
 		Admin    bool `json:"admin"`
 		Maintain bool `json:"maintain"`
@@ -66,16 +68,24 @@ type ghGetReq struct {
 	dst   any
 }
 
-type ghInviteVerify struct {
-	projectID   string
-	inviterID   string
-	targetLogin string
+type importGitHubRepoReq struct {
+	RepoOwner  string  `json:"repo_owner"`
+	RepoName   string  `json:"repo_name"`
+	TargetDays float64 `json:"target_days"`
 }
 
-type ghReconcileReq struct {
+type importedRepoInput struct {
+	repo        githubRepoAPIItem
+	req         importGitHubRepoReq
+	user        storage.UserRecord
+	tok         string
+	derivedRole auth.Role
+}
+
+type importedMemberInput struct {
 	projectID string
-	actorID   string
-	raw       []githubCollaboratorAPIItem
+	user      storage.UserRecord
+	role      auth.Role
 }
 
 func deriveGitHubRole(admin, maintain, push bool) auth.Role {
@@ -153,17 +163,11 @@ func (s *Server) handleListUserGitHubRepos(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, out)
 }
 
-type importGitHubRepoReq struct {
-	RepoOwner  string  `json:"repo_owner"`
-	RepoName   string  `json:"repo_name"`
-	TargetDays float64 `json:"target_days"`
-}
-
-func (s *Server) upsertImportedMember(ctx context.Context, projectID string, user storage.UserRecord, role auth.Role) {
-	_ = s.users.UpsertProjectMember(ctx, storage.ProjectMember{
-		ProjectID: projectID, UserID: user.ID, Name: user.Name, Email: user.Email,
-		Role: role, AvatarDataURL: user.AvatarDataURL, GitHubUsername: user.GitHubUsername,
-	}, user.ID)
+func (s *Server) upsertImportedMember(ctx context.Context, in importedMemberInput) error {
+	return s.users.UpsertProjectMember(ctx, storage.ProjectMember{
+		ProjectID: in.projectID, UserID: in.user.ID, Name: in.user.Name, Email: in.user.Email,
+		Role: in.role, AvatarDataURL: in.user.AvatarDataURL, GitHubUsername: in.user.GitHubUsername,
+	}, in.user.ID)
 }
 
 func (s *Server) handleImportGitHubRepo(w http.ResponseWriter, r *http.Request) {
@@ -185,220 +189,109 @@ func (s *Server) handleImportGitHubRepo(w http.ResponseWriter, r *http.Request) 
 	}
 	derivedRole := deriveGitHubRole(repo.Permissions.Admin, repo.Permissions.Maintain, repo.Permissions.Push)
 	if existing, found := s.findActiveProjectByRepo(r.Context(), req.RepoOwner, req.RepoName); found {
-		s.upsertImportedMember(r.Context(), existing.ID, user, derivedRole)
+		if err := s.upsertImportedMember(r.Context(), importedMemberInput{projectID: existing.ID, user: user, role: derivedRole}); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to register repository member")
+			return
+		}
 		notified := s.notifyMatchingGitHubCollaborators(r.Context(), collabNotifyParams{token: tok, projectID: existing.ID, projectName: existing.Name, owner: req.RepoOwner, repo: req.RepoName, inviter: user})
 		writeJSON(w, http.StatusOK, map[string]any{"project": existing, "derived_role": derivedRole, "repository": repo.FullName, "imported_tasks": 0, "already_imported": true, "notified_collaborators": notified})
 		return
 	}
-	s.createAndSyncImportedRepo(r.Context(), w, repo, req, user, tok, derivedRole)
+	s.createAndSyncImportedRepo(r.Context(), w, importedRepoInput{repo: repo, req: req, user: user, tok: tok, derivedRole: derivedRole})
 }
 
-func (s *Server) createAndSyncImportedRepo(ctx context.Context, w http.ResponseWriter, repo githubRepoAPIItem, req importGitHubRepoReq, user storage.UserRecord, tok string, derivedRole auth.Role) {
-	targetDays := req.TargetDays
+func (s *Server) persistImportedProjectPG(ctx context.Context, project domain.Project, in importedRepoInput) error {
+	if pgRepo, ok := s.pg.(*storage.PostgresRepository); ok {
+		return pgRepo.WithTx(ctx, func(tx *storage.PostgresRepository) error {
+			if err := tx.InsertProject(ctx, project); err != nil {
+				return err
+			}
+			if err := tx.UpsertProjectMember(ctx, storage.ProjectMember{ProjectID: project.ID, UserID: in.user.ID, Role: in.derivedRole}, in.user.ID); err != nil {
+				return err
+			}
+			return tx.UpsertGitHubIntegration(ctx, storage.GitHubIntegrationRecord{
+				ProjectID: project.ID, RepoOwner: in.req.RepoOwner, RepoName: in.req.RepoName,
+				AccessTokenEnc: in.user.GitHubTokenEnc, SyncStatus: "PENDING",
+			})
+		})
+	}
+	return s.persistImportedProjectPGNonTx(ctx, project, in)
+}
+
+func (s *Server) persistImportedProjectPGNonTx(ctx context.Context, project domain.Project, in importedRepoInput) error {
+	if err := s.pg.UpsertProject(ctx, project); err != nil {
+		return err
+	}
+	member := storage.ProjectMember{
+		ProjectID: project.ID, UserID: in.user.ID, Name: in.user.Name, Email: in.user.Email,
+		Role: in.derivedRole, AvatarDataURL: in.user.AvatarDataURL, GitHubUsername: in.user.GitHubUsername,
+	}
+	if err := s.users.UpsertProjectMember(ctx, member, in.user.ID); err != nil {
+		_ = s.pg.ArchiveProject(ctx, project.ID)
+		return err
+	}
+	if err := s.pg.UpsertGitHubIntegration(ctx, storage.GitHubIntegrationRecord{
+		ProjectID: project.ID, RepoOwner: in.req.RepoOwner, RepoName: in.req.RepoName,
+		AccessTokenEnc: in.user.GitHubTokenEnc, SyncStatus: "PENDING",
+	}); err != nil {
+		_ = s.pg.ArchiveProject(ctx, project.ID)
+		return err
+	}
+	return nil
+}
+
+func (s *Server) createAndSyncImportedRepo(ctx context.Context, w http.ResponseWriter, in importedRepoInput) {
+	targetDays := in.req.TargetDays
 	if targetDays <= 0 {
 		targetDays = 30
 	}
-	projectID := newUUIDv4()
-	project := domain.Project{ID: projectID, Name: repo.FullName, TargetDays: targetDays, StateVersion: 1, BaselineVersion: 1, CRev: 0.80, Lambda: 4.0}
-	ghCfg := storedGitHubIntegration{RepoOwner: req.RepoOwner, RepoName: req.RepoName, AccessTokenEnc: user.GitHubTokenEnc, SyncStatus: "SYNCED"}
-	s.store.mu.Lock()
-	s.store.projects[projectID], s.store.github[projectID] = project, ghCfg
-	s.store.mu.Unlock()
+	project := domain.Project{ID: newUUIDv4(), Name: in.repo.FullName, TargetDays: targetDays, StateVersion: 1, BaselineVersion: 1, CRev: 0.80, Lambda: 4.0}
+	ghCfg := storedGitHubIntegration{RepoOwner: in.req.RepoOwner, RepoName: in.req.RepoName, AccessTokenEnc: in.user.GitHubTokenEnc, SyncStatus: "PENDING"}
 	if s.pg != nil {
-		_ = s.pg.UpsertProject(ctx, project)
-		_ = s.pg.UpsertGitHubIntegration(ctx, storage.GitHubIntegrationRecord{ProjectID: projectID, RepoOwner: req.RepoOwner, RepoName: req.RepoName, AccessTokenEnc: user.GitHubTokenEnc})
+		if err := s.persistImportedProjectPG(ctx, project, in); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to persist imported project")
+			return
+		}
+	} else {
+		s.store.mu.Lock()
+		s.store.projects[project.ID], s.store.github[project.ID] = project, ghCfg
+		s.store.mu.Unlock()
+		if err := s.upsertImportedMember(ctx, importedMemberInput{projectID: project.ID, user: in.user, role: in.derivedRole}); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to register repository member")
+			return
+		}
 	}
-	s.upsertImportedMember(ctx, projectID, user, derivedRole)
-	sum, syncErr := s.syncGitHubAll(ctx, syncProjectCtx{projectID: projectID, cfg: ghCfg, actorID: user.ID})
+	s.finalizeImportedRepo(ctx, w, importedFinalizeInput{project: project, ghCfg: ghCfg, in: in})
+}
+
+type importedFinalizeInput struct {
+	project domain.Project
+	ghCfg   storedGitHubIntegration
+	in      importedRepoInput
+}
+
+func (s *Server) finalizeImportedRepo(ctx context.Context, w http.ResponseWriter, fi importedFinalizeInput) {
+	sum, syncErr := s.syncGitHubAll(ctx, syncProjectCtx{projectID: fi.project.ID, cfg: fi.ghCfg, actorID: fi.in.user.ID})
 	imported := sum.SyncedTasks
 	if syncErr != nil {
-		imported = s.importFallbackIssues(ctx, ghGetReq{token: tok, path: "/repos/" + req.RepoOwner + "/" + req.RepoName + "/issues?state=all&per_page=50"}, projectID)
+		var fbErr error
+		imported, fbErr = s.importFallbackIssues(ctx, ghGetReq{token: fi.in.tok, path: "/repos/" + fi.in.req.RepoOwner + "/" + fi.in.req.RepoName + "/issues?state=all&per_page=50"}, fi.project.ID)
+		if fbErr != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to persist fallback issues")
+			return
+		}
 	}
-	notified := s.notifyMatchingGitHubCollaborators(ctx, collabNotifyParams{token: tok, projectID: projectID, projectName: project.Name, owner: req.RepoOwner, repo: req.RepoName, inviter: user})
-	meta := fmt.Sprintf(`{"repository":"%s","imported_tasks":%d,"notified_collaborators":%d}`, repo.FullName, imported, notified)
-	s.appendAuditEvent(projectID, user.ID, "GITHUB_REPO_IMPORTED", meta)
+	notified := s.notifyMatchingGitHubCollaborators(ctx, collabNotifyParams{token: fi.in.tok, projectID: fi.project.ID, projectName: fi.project.Name, owner: fi.in.req.RepoOwner, repo: fi.in.req.RepoName, inviter: fi.in.user})
+	meta := marshalCanonicalMeta(map[string]any{"repository": fi.in.repo.FullName, "imported_tasks": imported, "notified_collaborators": notified})
+	if _, err := s.appendAuditEvent(ctx, auditEventInput{projectID: fi.project.ID, actorID: fi.in.user.ID, actionType: "GITHUB_REPO_IMPORTED", payloadCanonical: meta}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
+		return
+	}
 	if s.pg != nil {
-		_ = s.pg.InsertProjectEvent(ctx, storage.ProjectEventRecord{ID: newUUIDv4(), ProjectID: projectID, DeliveryID: "import-" + projectID, EventType: "GITHUB_REPO_IMPORTED", PayloadMeta: meta, ObservedAt: time.Now().UTC()})
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"project": project, "derived_role": derivedRole, "repository": repo.FullName, "imported_tasks": imported, "notified_collaborators": notified})
-}
-
-func (s *Server) importFallbackIssues(ctx context.Context, r ghGetReq, projectID string) int {
-	var issues []struct {
-		Number      int            `json:"number"`
-		Title       string         `json:"title"`
-		State       string         `json:"state"`
-		PullRequest map[string]any `json:"pull_request"`
-	}
-	r.dst = &issues
-	if _, err := s.githubAPIGet(ctx, r); err != nil {
-		return 0
-	}
-	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
-	count := 0
-	for _, iss := range issues {
-		if iss.PullRequest != nil {
-			continue
-		}
-		st, prog := domain.StatusTodo, 0.0
-		if strings.EqualFold(iss.State, "closed") {
-			st, prog = domain.StatusDone, 1.0
-		}
-		t := domain.Task{ID: newUUIDv4(), ProjectID: projectID, ExternalKey: fmt.Sprintf("#%d", iss.Number), TitleSanitized: domain.TruncateCodepoints(strings.TrimSpace(iss.Title), domain.MaxTitleCodepoints), TO: 1, TM: 2, TP: 4, ProgressC: prog, Status: st, NeedsEstimate: true}
-		s.store.tasks[projectID] = append(s.store.tasks[projectID], t)
-		if s.pg != nil {
-			_ = s.pg.UpsertTask(ctx, t)
-		}
-		count++
-	}
-	return count
-}
-
-type activeRepoFinder interface {
-	FindActiveProjectByRepo(ctx context.Context, owner, name string) (domain.Project, error)
-}
-
-func (s *Server) findMemoryProjectByRepo(owner, name string) (domain.Project, bool) {
-	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-	for id, gh := range s.store.github {
-		if strings.EqualFold(gh.RepoOwner, owner) && strings.EqualFold(gh.RepoName, name) {
-			if p, ok := s.store.projects[id]; ok {
-				return p, true
-			}
+		if err := s.pg.InsertProjectEvent(ctx, storage.ProjectEventRecord{ID: newUUIDv4(), ProjectID: fi.project.ID, DeliveryID: "import-" + fi.project.ID, EventType: "GITHUB_REPO_IMPORTED", PayloadMeta: meta, ObservedAt: time.Now().UTC()}); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to persist import event")
+			return
 		}
 	}
-	return domain.Project{}, false
-}
-
-func (s *Server) findActiveProjectByRepo(ctx context.Context, owner, name string) (domain.Project, bool) {
-	if p, ok := s.findMemoryProjectByRepo(owner, name); ok {
-		return p, true
-	}
-	if f, ok := s.pg.(activeRepoFinder); ok {
-		if p, err := f.FindActiveProjectByRepo(ctx, owner, name); err == nil {
-			return p, true
-		}
-	}
-	return domain.Project{}, false
-}
-
-func (s *Server) projectGitHubConfig(ctx context.Context, projectID string) (storedGitHubIntegration, bool) {
-	s.store.mu.RLock()
-	cfg, ok := s.store.github[projectID]
-	s.store.mu.RUnlock()
-	if ok || s.pg == nil {
-		return cfg, ok
-	}
-	pgCfg, err := s.pg.GetGitHubIntegration(ctx, projectID)
-	if err != nil || pgCfg.RepoOwner == "" || pgCfg.RepoName == "" {
-		return storedGitHubIntegration{}, false
-	}
-	return storedGitHubIntegration{RepoOwner: pgCfg.RepoOwner, RepoName: pgCfg.RepoName, AccessTokenEnc: pgCfg.AccessTokenEnc, WebhookSecretEnc: pgCfg.WebhookSecretEnc, SyncStatus: pgCfg.SyncStatus}, true
-}
-
-func (s *Server) removeMemberInternal(ctx context.Context, projectID, userID string) error {
-	if rem, ok := s.users.(memberRemover); ok {
-		return rem.RemoveProjectMember(ctx, projectID, userID)
-	}
-	if mem, ok := s.users.(*MemoryUserStore); ok {
-		mem.mu.Lock()
-		if projMembers, exists := mem.members[projectID]; exists {
-			delete(projMembers, userID)
-		}
-		mem.mu.Unlock()
-		return nil
-	}
-	return fmt.Errorf("member removal not supported")
-}
-
-func buildActiveLoginSet(raw []githubCollaboratorAPIItem) map[string]struct{} {
-	set := make(map[string]struct{}, len(raw))
-	for _, c := range raw {
-		if login := strings.ToLower(strings.TrimSpace(c.Login)); login != "" {
-			set[login] = struct{}{}
-		}
-	}
-	return set
-}
-
-func (s *Server) reconcileGitHubCollaborators(ctx context.Context, r ghReconcileReq) int {
-	active := buildActiveLoginSet(r.raw)
-	if len(active) == 0 {
-		return 0
-	}
-	members, err := s.users.ListProjectMembers(ctx, r.projectID)
-	if err != nil {
-		return 0
-	}
-	mgrCount, _ := s.countProjectManagers(ctx, r.projectID)
-	removed := 0
-	for _, m := range members {
-		login := strings.ToLower(strings.TrimSpace(m.GitHubUsername))
-		if _, ok := active[login]; login == "" || ok || (m.Role == auth.RoleManager && mgrCount <= 1) {
-			continue
-		}
-		if s.removeMemberInternal(ctx, r.projectID, m.UserID) == nil {
-			if m.Role == auth.RoleManager {
-				mgrCount--
-			}
-			removed++
-			s.appendAuditEvent(r.projectID, r.actorID, "MEMBER_REMOVED_FROM_GITHUB", fmt.Sprintf(`{"github_username":"%s","user_id":"%s"}`, m.GitHubUsername, m.UserID))
-		}
-	}
-	return removed
-}
-
-func (s *Server) verifyGitHubCollaboratorForInvite(ctx context.Context, v ghInviteVerify) error {
-	cfg, ok := s.projectGitHubConfig(ctx, v.projectID)
-	if !ok {
-		return nil
-	}
-	_, tok, err := s.userGitHubToken(ctx, v.inviterID)
-	if err != nil && cfg.AccessTokenEnc != "" {
-		tok, err = s.sealer.Decrypt(cfg.AccessTokenEnc)
-	}
-	if err != nil || tok == "" {
-		return nil
-	}
-	var raw []githubCollaboratorAPIItem
-	path := "/repos/" + cfg.RepoOwner + "/" + cfg.RepoName + "/collaborators?per_page=100"
-	if status, apiErr := s.githubAPIGet(ctx, ghGetReq{token: tok, path: path, dst: &raw}); apiErr != nil || status != http.StatusOK || len(raw) == 0 {
-		return nil
-	}
-	if _, found := buildActiveLoginSet(raw)[strings.ToLower(strings.TrimSpace(v.targetLogin))]; found {
-		return nil
-	}
-	return fmt.Errorf("Convide este usuário primeiro no repositório do GitHub para poder adicioná-lo ao Tática.")
-}
-
-func (s *Server) handleListGitHubCollaborators(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.ClaimsFromContext(r.Context())
-	projectID := r.PathValue("projectID")
-	if role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err != nil || role != auth.RoleManager {
-		writeErr(w, http.StatusForbidden, "manager role on this project is required")
-		return
-	}
-	cfg, ok := s.projectGitHubConfig(r.Context(), projectID)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "github integration not configured for this project")
-		return
-	}
-	_, tok, err := s.userGitHubToken(r.Context(), claims.Sub)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "connect your github account in profile first")
-		return
-	}
-	var raw []githubCollaboratorAPIItem
-	if _, err := s.githubAPIGet(r.Context(), ghGetReq{token: tok, path: "/repos/" + cfg.RepoOwner + "/" + cfg.RepoName + "/collaborators?per_page=100", dst: &raw}); err != nil {
-		writeErr(w, http.StatusBadGateway, "failed to list repository collaborators")
-		return
-	}
-	s.reconcileGitHubCollaborators(r.Context(), ghReconcileReq{projectID: projectID, actorID: claims.Sub, raw: raw})
-	out := make([]GitHubCollaboratorSummary, 0, len(raw))
-	for _, c := range raw {
-		out = append(out, GitHubCollaboratorSummary{Login: c.Login, AvatarURL: c.AvatarURL, DerivedRole: deriveGitHubRole(c.Permissions.Admin, c.Permissions.Maintain, c.Permissions.Push)})
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusCreated, map[string]any{"project": fi.project, "derived_role": fi.in.derivedRole, "repository": fi.in.repo.FullName, "imported_tasks": imported, "notified_collaborators": notified})
 }

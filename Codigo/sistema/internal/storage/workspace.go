@@ -3,34 +3,10 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"time"
+	"encoding/json"
 
-	"github.com/carlinn1/tcc-sistema/internal/audit"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 )
-
-// AnchorRecord represents a persisted Ed25519 external anchor row.
-type AnchorRecord struct {
-	AnchorID    string    `json:"anchor_id"`
-	ProjectID   string    `json:"project_id"`
-	Seq         int64     `json:"seq"`
-	HeadHash    string    `json:"head_hash"`
-	AnchoredAt  time.Time `json:"anchored_at"`
-	AuthScheme  string    `json:"auth_scheme"`
-	Signature   string    `json:"signature"`
-	ExternalURI string    `json:"external_uri"`
-}
-
-// ProjectEventRecord represents a sanitized GitHub/CI event in project_events.
-type ProjectEventRecord struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"project_id"`
-	DeliveryID  string    `json:"delivery_id"`
-	EventType   string    `json:"event_type"`
-	PayloadMeta string    `json:"payload_meta"`
-	ObservedAt  time.Time `json:"observed_at"`
-}
 
 // GitHubIntegrationRecord represents a persisted encrypted GitHub repo link.
 type GitHubIntegrationRecord struct {
@@ -48,9 +24,18 @@ INSERT INTO projects (id, name, target_days, state_version, baseline_version, c_
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, target_days = EXCLUDED.target_days, state_version = EXCLUDED.state_version`
 
+	sqlGetProjectByID = `
+SELECT id, name, target_days, state_version, baseline_version, c_rev, lambda, COALESCE(icon_data_url, '')
+  FROM projects
+ WHERE id = $1
+   AND archived_at IS NULL`
+
 	sqlUpsertTask = `
-INSERT INTO tasks (id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status, needs_estimate)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO tasks (
+    id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status, needs_estimate,
+    labels, milestone, opened_by_login, closed_by_login, assignees, github_url, opened_at, closed_at, updated_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, $15::jsonb, $16, $17, $18, now())
 ON CONFLICT (id) DO UPDATE SET
   title_sanitized = EXCLUDED.title_sanitized,
   t_o = EXCLUDED.t_o,
@@ -58,13 +43,30 @@ ON CONFLICT (id) DO UPDATE SET
   t_p = EXCLUDED.t_p,
   progress_c = EXCLUDED.progress_c,
   status = EXCLUDED.status,
-  needs_estimate = EXCLUDED.needs_estimate`
+  needs_estimate = EXCLUDED.needs_estimate,
+  labels = EXCLUDED.labels,
+  milestone = EXCLUDED.milestone,
+  opened_by_login = EXCLUDED.opened_by_login,
+  closed_by_login = EXCLUDED.closed_by_login,
+  assignees = EXCLUDED.assignees,
+  github_url = EXCLUDED.github_url,
+  opened_at = EXCLUDED.opened_at,
+  closed_at = EXCLUDED.closed_at,
+  updated_at = now()`
 
 	sqlListTasksByProject = `
-SELECT id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status, COALESCE(needs_estimate, FALSE)
+SELECT id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status, COALESCE(needs_estimate, FALSE),
+       labels, milestone, opened_by_login, closed_by_login, assignees, github_url, opened_at, closed_at
   FROM tasks
  WHERE project_id = $1
  ORDER BY external_key ASC`
+
+	sqlGetTaskByID = `
+SELECT id, project_id, external_key, title_sanitized, t_o, t_m, t_p, progress_c, status, COALESCE(needs_estimate, FALSE),
+       labels, milestone, opened_by_login, closed_by_login, assignees, github_url, opened_at, closed_at
+  FROM tasks
+ WHERE project_id = $1
+   AND id = $2`
 
 	sqlInsertDependency = `
 INSERT INTO dependencies (project_id, pred_id, succ_id)
@@ -72,25 +74,16 @@ VALUES ($1, $2, $3)
 ON CONFLICT (pred_id, succ_id) DO NOTHING`
 
 	sqlUpsertGitHubIntegration = `
-INSERT INTO project_github_integrations (project_id, repo_owner, repo_name, access_token_enc, webhook_secret_enc, sync_status, last_sync_at)
-VALUES ($1, $2, $3, $4, $5, 'SYNCED', now())
-ON CONFLICT (project_id) DO UPDATE SET repo_owner = EXCLUDED.repo_owner, repo_name = EXCLUDED.repo_name, access_token_enc = EXCLUDED.access_token_enc, webhook_secret_enc = EXCLUDED.webhook_secret_enc, sync_status = 'SYNCED', last_sync_at = now()`
-
-	sqlInsertWorkspaceAuditLog = `
-INSERT INTO audit_logs (project_id, actor_id, action_type, payload_canonical)
-VALUES ($1, $2, $3, $4)`
-
-	sqlInsertProjectEvent = `
-INSERT INTO project_events (id, project_id, delivery_id, event_type, payload_meta, observed_at)
-VALUES ($1, $2, $3, $4, $5::jsonb, $6)
-ON CONFLICT (delivery_id) DO NOTHING`
-
-	sqlListProjectEvents = `
-SELECT id, project_id, delivery_id, event_type, payload_meta::text, observed_at
-  FROM project_events
- WHERE project_id = $1
- ORDER BY observed_at DESC
- LIMIT 50`
+INSERT INTO project_github_integrations (project_id, repo_owner, repo_name, access_token_enc, webhook_secret_enc, sync_status, last_sync_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 = 'SYNCED' THEN now() ELSE NULL END, now())
+ON CONFLICT (project_id) DO UPDATE SET
+  repo_owner = EXCLUDED.repo_owner,
+  repo_name = EXCLUDED.repo_name,
+  access_token_enc = EXCLUDED.access_token_enc,
+  webhook_secret_enc = EXCLUDED.webhook_secret_enc,
+  sync_status = EXCLUDED.sync_status,
+  last_sync_at = CASE WHEN EXCLUDED.sync_status = 'SYNCED' THEN now() ELSE project_github_integrations.last_sync_at END,
+  updated_at = now()`
 
 	sqlSelectActiveProjectByRepo = `
 SELECT p.id, p.name, p.target_days, p.state_version, p.baseline_version, p.c_rev, p.lambda
@@ -124,21 +117,59 @@ UPDATE projects
 SELECT project_id, pred_id, succ_id
   FROM dependencies
  WHERE project_id = $1`
-
-	sqlListAuditLogs = `
-SELECT project_id, seq, created_at, actor_id, action_type, payload_canonical, prev_hash, hash
-  FROM audit_logs
- WHERE project_id = $1
- ORDER BY seq DESC
- LIMIT $2 OFFSET $3`
-
-	sqlListAuditAnchors = `
-SELECT anchor_id, project_id, seq, head_hash, anchored_at, auth_scheme, signature, external_uri
-  FROM audit_anchors
- WHERE project_id = $1
- ORDER BY seq DESC
- LIMIT 20`
 )
+
+func marshalStringSliceJSON(in []string) string {
+	if len(in) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func scanTaskRow(row RowScanner) (domain.Task, error) {
+	var t domain.Task
+	var statusStr string
+	var labelsRaw, assigneesRaw []byte
+	var openedAt, closedAt sql.NullTime
+	err := row.Scan(
+		&t.ID, &t.ProjectID, &t.ExternalKey, &t.TitleSanitized,
+		&t.TO, &t.TM, &t.TP, &t.ProgressC, &statusStr, &t.NeedsEstimate,
+		&labelsRaw, &t.Milestone, &t.OpenedByLogin, &t.ClosedByLogin,
+		&assigneesRaw, &t.GitHubURL, &openedAt, &closedAt,
+	)
+	if err != nil {
+		return domain.Task{}, err
+	}
+	t.Status = domain.TaskStatus(statusStr)
+	if len(labelsRaw) > 0 {
+		_ = json.Unmarshal(labelsRaw, &t.Labels)
+	}
+	if len(assigneesRaw) > 0 {
+		_ = json.Unmarshal(assigneesRaw, &t.Assignees)
+	}
+	if openedAt.Valid {
+		ts := openedAt.Time
+		t.OpenedAt = &ts
+	}
+	if closedAt.Valid {
+		ts := closedAt.Time
+		t.ClosedAt = &ts
+	}
+	return t, nil
+}
+
+// GetProject returns a single active (non-archived) project by ID.
+func (r *PostgresRepository) GetProject(ctx context.Context, projectID string) (domain.Project, error) {
+	var p domain.Project
+	err := r.db.QueryRowContext(ctx, sqlGetProjectByID, projectID).Scan(
+		&p.ID, &p.Name, &p.TargetDays, &p.StateVersion, &p.BaselineVersion, &p.CRev, &p.Lambda, &p.IconDataURL,
+	)
+	return p, err
+}
 
 // ListProjectsByUser returns only projects where userID is a member (anti-IDOR).
 func (r *PostgresRepository) ListProjectsByUser(ctx context.Context, userID string) ([]domain.Project, error) {
@@ -188,42 +219,6 @@ func (r *PostgresRepository) ListDependencies(ctx context.Context, projectID str
 	return out, ignoreNoRows(rows.Err())
 }
 
-// ListAuditLogs returns paginated immutable SHA-256 audit records for a project.
-func (r *PostgresRepository) ListAuditLogs(ctx context.Context, projectID string, limit, offset int) ([]audit.LogEntry, error) {
-	rows, err := r.db.QueryContext(ctx, sqlListAuditLogs, projectID, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]audit.LogEntry, 0)
-	for rows.Next() {
-		var e audit.LogEntry
-		if err := rows.Scan(&e.ProjectID, &e.Seq, &e.Timestamp, &e.ActorID, &e.ActionType, &e.PayloadCanonical, &e.PrevHash, &e.Hash); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, ignoreNoRows(rows.Err())
-}
-
-// ListAuditAnchors returns recent Ed25519 external anchors for a project.
-func (r *PostgresRepository) ListAuditAnchors(ctx context.Context, projectID string) ([]AnchorRecord, error) {
-	rows, err := r.db.QueryContext(ctx, sqlListAuditAnchors, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]AnchorRecord, 0)
-	for rows.Next() {
-		var a AnchorRecord
-		if err := rows.Scan(&a.AnchorID, &a.ProjectID, &a.Seq, &a.HeadHash, &a.AnchoredAt, &a.AuthScheme, &a.Signature, &a.ExternalURI); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, ignoreNoRows(rows.Err())
-}
-
 // InsertProject inserts a new project row without overwriting existing IDs (prevents project takeover).
 func (r *PostgresRepository) InsertProject(ctx context.Context, p domain.Project) error {
 	_, err := r.db.ExecContext(ctx, sqlInsertProject, p.ID, p.Name, p.TargetDays, p.StateVersion, p.BaselineVersion, p.CRev, p.Lambda)
@@ -236,13 +231,23 @@ func (r *PostgresRepository) UpsertProject(ctx context.Context, p domain.Project
 	return err
 }
 
-// UpsertTask persists a task row in PostgreSQL 16.
+// UpsertTask persists a task row including all 8 GitHub metadata columns from 007_github_entities.sql.
 func (r *PostgresRepository) UpsertTask(ctx context.Context, t domain.Task) error {
-	_, err := r.db.ExecContext(ctx, sqlUpsertTask, t.ID, t.ProjectID, t.ExternalKey, t.TitleSanitized, t.TO, t.TM, t.TP, t.ProgressC, string(t.Status), t.NeedsEstimate)
+	_, err := r.db.ExecContext(
+		ctx, sqlUpsertTask,
+		t.ID, t.ProjectID, t.ExternalKey, t.TitleSanitized, t.TO, t.TM, t.TP, t.ProgressC, string(t.Status), t.NeedsEstimate,
+		marshalStringSliceJSON(t.Labels), t.Milestone, t.OpenedByLogin, t.ClosedByLogin,
+		marshalStringSliceJSON(t.Assignees), t.GitHubURL, t.OpenedAt, t.ClosedAt,
+	)
 	return err
 }
 
-// ListTasks returns all tasks for a project from PostgreSQL 16.
+// GetTaskByID loads a single task scoped to projectID (anti-IDOR) including 007 metadata.
+func (r *PostgresRepository) GetTaskByID(ctx context.Context, projectID, taskID string) (domain.Task, error) {
+	return scanTaskRow(r.db.QueryRowContext(ctx, sqlGetTaskByID, projectID, taskID))
+}
+
+// ListTasks returns all tasks for a project from PostgreSQL 16 including 007 metadata.
 func (r *PostgresRepository) ListTasks(ctx context.Context, projectID string) ([]domain.Task, error) {
 	rows, err := r.db.QueryContext(ctx, sqlListTasksByProject, projectID)
 	if err != nil {
@@ -251,12 +256,10 @@ func (r *PostgresRepository) ListTasks(ctx context.Context, projectID string) ([
 	defer rows.Close()
 	out := make([]domain.Task, 0)
 	for rows.Next() {
-		var t domain.Task
-		var statusStr string
-		if err := rows.Scan(&t.ID, &t.ProjectID, &t.ExternalKey, &t.TitleSanitized, &t.TO, &t.TM, &t.TP, &t.ProgressC, &statusStr, &t.NeedsEstimate); err != nil {
+		t, err := scanTaskRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		t.Status = domain.TaskStatus(statusStr)
 		out = append(out, t)
 	}
 	return out, ignoreNoRows(rows.Err())
@@ -268,9 +271,13 @@ func (r *PostgresRepository) AddDependency(ctx context.Context, d domain.Depende
 	return err
 }
 
-// UpsertGitHubIntegration persists an encrypted GitHub repository link in PostgreSQL 16.
+// UpsertGitHubIntegration persists an encrypted GitHub repository link honoring rec.SyncStatus.
 func (r *PostgresRepository) UpsertGitHubIntegration(ctx context.Context, rec GitHubIntegrationRecord) error {
-	_, err := r.db.ExecContext(ctx, sqlUpsertGitHubIntegration, rec.ProjectID, rec.RepoOwner, rec.RepoName, rec.AccessTokenEnc, rec.WebhookSecretEnc)
+	status := rec.SyncStatus
+	if status == "" {
+		status = "PENDING"
+	}
+	_, err := r.db.ExecContext(ctx, sqlUpsertGitHubIntegration, rec.ProjectID, rec.RepoOwner, rec.RepoName, rec.AccessTokenEnc, rec.WebhookSecretEnc, status)
 	return err
 }
 
@@ -290,41 +297,4 @@ func (r *PostgresRepository) GetGitHubIntegration(ctx context.Context, projectID
 		&rec.ProjectID, &rec.RepoOwner, &rec.RepoName, &rec.AccessTokenEnc, &rec.WebhookSecretEnc, &rec.SyncStatus,
 	)
 	return rec, err
-}
-
-// InsertAuditLog inserts an immutable audit row; PostgreSQL 16 BEFORE INSERT trigger chains prev_hash and SHA-256 hash.
-func (r *PostgresRepository) InsertAuditLog(ctx context.Context, projectID, actorID, actionType, payloadCanonical string) error {
-	_, err := r.db.ExecContext(ctx, sqlInsertWorkspaceAuditLog, projectID, actorID, actionType, payloadCanonical)
-	return err
-}
-
-// InsertProjectEvent persists a sanitized idempotent event in project_events.
-func (r *PostgresRepository) InsertProjectEvent(ctx context.Context, ev ProjectEventRecord) error {
-	_, err := r.db.ExecContext(ctx, sqlInsertProjectEvent, ev.ID, ev.ProjectID, ev.DeliveryID, ev.EventType, ev.PayloadMeta, ev.ObservedAt)
-	return err
-}
-
-// ListProjectEvents returns recent sanitized GitHub/CI events for a project.
-func (r *PostgresRepository) ListProjectEvents(ctx context.Context, projectID string) ([]ProjectEventRecord, error) {
-	rows, err := r.db.QueryContext(ctx, sqlListProjectEvents, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]ProjectEventRecord, 0)
-	for rows.Next() {
-		var ev ProjectEventRecord
-		if err := rows.Scan(&ev.ID, &ev.ProjectID, &ev.DeliveryID, &ev.EventType, &ev.PayloadMeta, &ev.ObservedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, ev)
-	}
-	return out, ignoreNoRows(rows.Err())
-}
-
-func ignoreNoRows(err error) error {
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	return err
 }

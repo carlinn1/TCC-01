@@ -21,7 +21,7 @@ O **Gêmeo Digital Governado** apoia gestores de software no acompanhamento tát
 | **RF01** | CRUD de projetos, membros e papéis (Gerente, Desenvolvedor, Auditor), metas (`target_days`), `c_rev` e `lambda`. | E02, E03, E11 |
 | **RF02** | CRUD de WBS, tarefas (`t_o`, `t_m`, `t_p`, `progress_c`, `status`), dependências $FS$ (validação de DAG acíclico) e riscos discretos de Bernoulli (`prob_p`, `impact_days`). | E02, E03, E11 |
 | **RF03** | Ingestão idempotente de *webhooks* GitHub/CI (`issues`, `pull_request`, `check_suite`/`workflow_run`) com validação HMAC-SHA256 e `delivery_id` único. | E02, E04 |
-| **RF04** | Atualização automática de estado e progresso híbrido ($c_i$), incremento monotônico de `state_version`, *debounce* de 30 s e marcação `is_stale` em cenários obsoletos. | E04 |
+| **RF04** | Atualização automática de estado e progresso híbrido ($c_i$), incremento monotônico de `state_version`, *debounce* de 30 s e marcação `is_stale` em cenários obsoletos, com persistência 100% em PostgreSQL 16 (zero *split-brain* RAM vs. banco quando `DATABASE_URL` está ativo). | E04 |
 | **RF05** | Cálculo determinístico do Caminho Crítico (CPM: $ES, EF, LS, LF, TF$) com ordenação topológica $\mathcal{O}(\lvert V\rvert+\lvert E\rvert)$. | PoC + E05 |
 | **RF06** | Simulação de Monte Carlo concorrente ($N=10.000$, PERT-Beta + Bernoulli + Cópula Gaussiana) gerando $\bar{F}$, $P_{50}$, $P_{85}$, $P_{95}$, $P(F \le \text{meta})$, $\mathrm{IC}_i$ e MCSE, via fila `FOR UPDATE SKIP LOCKED`. | PoC + E05, E06 |
 | **RF07** | Assistência por IA agêntica isolada consumindo apenas *allowlist* sanitizada para síntese de status, rascunhos de risco e propostas de replanejamento (*what-if*). | E07, E10 |

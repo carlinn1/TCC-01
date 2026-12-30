@@ -23,6 +23,26 @@ type summaryFact struct {
 	Text string `json:"fato"`
 }
 
+type summaryRespInput struct {
+	selected []string
+	total    int
+	notice   string
+}
+
+func writeSummaryResponse(w http.ResponseWriter, in summaryRespInput) {
+	w.Header().Set("Content-Type", "application/json")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":                    governance.DecisionAllowed,
+		"category":                  1,
+		"audit_event":               summaryAction,
+		"action_type":               summaryAction,
+		"mutates_baseline_directly": false,
+		"numeric_verified":          true,
+		"summary_text":              fmt.Sprintf("Tarefas registradas: %d. %s", in.total, strings.Join(in.selected, " ")),
+		"notice":                    in.notice,
+	})
+}
+
 func (s *Server) handleAITacticalSummary(w http.ResponseWriter, r *http.Request, client llm.Client) {
 	projectID := r.PathValue("projectID")
 	tasks, err := s.summaryTasks(r)
@@ -48,17 +68,11 @@ func (s *Server) handleAITacticalSummary(w http.ResponseWriter, r *http.Request,
 		notice = "O modelo devolveu uma seleção inválida. O servidor usou os fatos padrão do projeto."
 	}
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	s.appendAuditEvent(projectID, claims.Sub, "AI_SUMMARY_GENERATED", `{"mode":"summary","category":1}`)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                    governance.DecisionAllowed,
-		"category":                  1,
-		"audit_event":               summaryAction,
-		"action_type":               summaryAction,
-		"mutates_baseline_directly": false,
-		"numeric_verified":          true,
-		"summary_text":              fmt.Sprintf("Tarefas registradas: %d. %s", len(tasks), strings.Join(selected, " ")),
-		"notice":                    notice,
-	})
+	if _, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "AI_SUMMARY_GENERATED", payloadCanonical: `{"mode":"summary","category":1}`}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
+		return
+	}
+	writeSummaryResponse(w, summaryRespInput{selected: selected, total: len(tasks), notice: notice})
 }
 
 func (s *Server) summaryTasks(r *http.Request) ([]domain.Task, error) {

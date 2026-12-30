@@ -2,70 +2,74 @@ package api
 
 import (
 	"context"
-	"fmt"
+	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/carlinn1/tcc-sistema/internal/audit"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
+	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
-// AIProposalRecord represents a governed Category 2 proposal awaiting human approval (RF08/RF09).
-type AIProposalRecord struct {
-	ID                     string  `json:"id"`
-	ProjectID              string  `json:"project_id"`
-	ActionType             string  `json:"action_type"`
-	Category               int     `json:"category"`
-	BaseStateVersion       int64   `json:"base_state_version"`
-	Summary                string  `json:"summary"`
-	RawRationaleUnverified string  `json:"raw_rationale_unverified"`
-	DeltaP50               float64 `json:"delta_p50"`
-	DeltaP85               float64 `json:"delta_p85"`
-	DeltaP95               float64 `json:"delta_p95"`
-	Status                 string  `json:"status"`
-	CreatedAt              string  `json:"created_at"`
+func (s *Server) appendAuditEvent(ctx context.Context, in auditEventInput) (audit.LogEntry, error) {
+	if s.pg != nil {
+		return s.appendAuditEventPG(ctx, in)
+	}
+	return s.appendAuditEventMemory(in), nil
 }
 
-// DraftRiskRecord represents a quarantined AI-suggested risk (weight 0 in Monte Carlo until promoted).
-type DraftRiskRecord struct {
-	ID               string  `json:"id"`
-	ProjectID        string  `json:"project_id"`
-	Title            string  `json:"title"`
-	Probability      float64 `json:"probability"`
-	ImpactDays       float64 `json:"impact_days"`
-	BaseStateVersion int64   `json:"base_state_version"`
-	Status           string  `json:"status"`
-	CreatedAt        string  `json:"created_at"`
-	ExpiresAt        string  `json:"expires_at"`
+func (s *Server) appendAuditEventPG(ctx context.Context, in auditEventInput) (audit.LogEntry, error) {
+	entry := audit.LogEntry{
+		ProjectID: in.projectID, Timestamp: time.Now().UTC(),
+		ActorID: in.actorID, ActionType: in.actionType, PayloadCanonical: in.payloadCanonical,
+	}
+	if app, ok := s.pg.(auditAppender); ok {
+		seq, hash, err := app.AppendAuditLog(ctx, entry)
+		if err != nil {
+			return audit.LogEntry{}, err
+		}
+		entry.Seq, entry.Hash = seq, hash
+		return entry, nil
+	}
+	err := s.pg.InsertAuditLog(ctx, storage.AuditLogInput{
+		ProjectID: in.projectID, ActorID: in.actorID, ActionType: in.actionType, PayloadCanonical: in.payloadCanonical,
+	})
+	return entry, err
 }
 
-func (s *Server) appendAuditEvent(projectID, actorID, actionType, payloadCanonical string) audit.LogEntry {
+func (s *Server) appendAuditEventMemory(in auditEventInput) audit.LogEntry {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	logs := s.store.auditLogs[projectID]
-	prevHash := "0000000000000000000000000000000000000000000000000000000000000000"
-	seq := int64(1)
+	logs := s.store.auditLogs[in.projectID]
+	prevHash, seq := audit.GenesisHash, int64(1)
 	if len(logs) > 0 {
-		last := logs[len(logs)-1]
-		prevHash = last.Hash
-		seq = last.Seq + 1
+		prevHash, seq = logs[len(logs)-1].Hash, logs[len(logs)-1].Seq+1
 	}
 	entry := audit.LogEntry{
-		ProjectID:        projectID,
-		Seq:              seq,
-		Timestamp:        time.Now().UTC(),
-		ActorID:          actorID,
-		ActionType:       actionType,
-		PayloadCanonical: payloadCanonical,
-		PrevHash:         prevHash,
+		ProjectID: in.projectID, Seq: seq, Timestamp: time.Now().UTC(),
+		ActorID: in.actorID, ActionType: in.actionType, PayloadCanonical: in.payloadCanonical, PrevHash: prevHash,
 	}
 	entry.Hash = audit.ComputeEntryHash(entry)
-	s.store.auditLogs[projectID] = append(logs, entry)
-	if s.pg != nil {
-		_ = s.pg.InsertAuditLog(context.Background(), projectID, actorID, actionType, payloadCanonical)
-	}
+	s.store.auditLogs[in.projectID] = append(logs, entry)
 	return entry
+}
+
+func (s *Server) requireManagerDecision(w http.ResponseWriter, r *http.Request) (string, auth.Claims, bool) {
+	projectID := r.PathValue("projectID")
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
+	if err != nil || role != auth.RoleManager {
+		writeErr(w, http.StatusForbidden, "manager role on this project is required")
+		return "", auth.Claims{}, false
+	}
+	return projectID, claims, true
+}
+
+func (s *Server) govStore() (governancePersister, bool) {
+	gp, ok := s.pg.(governancePersister)
+	return gp, ok
 }
 
 func (s *Server) handleListProposals(w http.ResponseWriter, r *http.Request) {
@@ -74,11 +78,26 @@ func (s *Server) handleListProposals(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
-	s.store.mu.RLock()
-	out := append([]AIProposalRecord(nil), s.store.proposals[projectID]...)
-	s.store.mu.RUnlock()
-	if out == nil {
-		out = []AIProposalRecord{}
+	if s.pg == nil {
+		s.store.mu.RLock()
+		out := append([]AIProposalRecord(nil), s.store.proposals[projectID]...)
+		s.store.mu.RUnlock()
+		writeJSON(w, http.StatusOK, nonNilSlice(out))
+		return
+	}
+	gp, ok := s.govStore()
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "governance persistence unavailable")
+		return
+	}
+	rows, err := gp.ListAIProposals(r.Context(), projectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to load proposals")
+		return
+	}
+	out := make([]AIProposalRecord, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, mapPGProposalToAPI(row))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -88,13 +107,36 @@ type decideProposalReq struct {
 	Justification string `json:"justification"`
 }
 
+func (s *Server) applyProposalDecision(ctx context.Context, in storage.ProposalDecisionInput) (AIProposalRecord, int, string) {
+	if s.pg != nil {
+		gp, ok := s.govStore()
+		if !ok {
+			return AIProposalRecord{}, http.StatusInternalServerError, "governance persistence unavailable"
+		}
+		rec, err := gp.DecideAIProposal(ctx, in)
+		if errors.Is(err, sql.ErrNoRows) {
+			return AIProposalRecord{}, http.StatusNotFound, "pending proposal not found"
+		}
+		if err != nil {
+			return AIProposalRecord{}, http.StatusInternalServerError, "failed to decide proposal"
+		}
+		return mapPGProposalToAPI(rec), 0, ""
+	}
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	list := s.store.proposals[in.ProjectID]
+	for i := range list {
+		if list[i].ID == in.ProposalID {
+			list[i].Status = in.Decision
+			return list[i], 0, ""
+		}
+	}
+	return AIProposalRecord{}, http.StatusNotFound, "proposal not found"
+}
+
 func (s *Server) handleDecideProposal(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("projectID")
-	proposalID := r.PathValue("proposalID")
-	claims, _ := auth.ClaimsFromContext(r.Context())
-	role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
-	if err != nil || role != auth.RoleManager {
-		writeErr(w, http.StatusForbidden, "manager role on this project is required")
+	projectID, claims, ok := s.requireManagerDecision(w, r)
+	if !ok {
 		return
 	}
 	var req decideProposalReq
@@ -107,32 +149,17 @@ func (s *Server) handleDecideProposal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "decision must be APPROVED or REJECTED")
 		return
 	}
-
-	s.store.mu.Lock()
-	list := s.store.proposals[projectID]
-	foundIdx := -1
-	for i := range list {
-		if list[i].ID == proposalID {
-			foundIdx = i
-			break
-		}
-	}
-	if foundIdx < 0 {
-		s.store.mu.Unlock()
-		writeErr(w, http.StatusNotFound, "proposal not found")
+	proposalID := r.PathValue("proposalID")
+	updated, code, msg := s.applyProposalDecision(r.Context(), storage.ProposalDecisionInput{ProjectID: projectID, ProposalID: proposalID, Decision: decision})
+	if code != 0 {
+		writeErr(w, code, msg)
 		return
 	}
-	list[foundIdx].Status = decision
-	updated := list[foundIdx]
-	s.store.proposals[projectID] = list
-	s.store.mu.Unlock()
-
-	entry := s.appendAuditEvent(
-		projectID,
-		claims.Sub,
-		"PROPOSAL_"+decision,
-		fmt.Sprintf(`{"proposal_id":"%s","decision":"%s"}`, proposalID, decision),
-	)
+	entry, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "PROPOSAL_" + decision, payloadCanonical: marshalCanonicalMeta(map[string]string{"proposal_id": proposalID, "decision": decision})})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"proposal": updated, "audit_entry": entry})
 }
 
@@ -142,11 +169,26 @@ func (s *Server) handleListDraftRisks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
-	s.store.mu.RLock()
-	out := append([]DraftRiskRecord(nil), s.store.draftRisks[projectID]...)
-	s.store.mu.RUnlock()
-	if out == nil {
-		out = []DraftRiskRecord{}
+	if s.pg == nil {
+		s.store.mu.RLock()
+		out := append([]DraftRiskRecord(nil), s.store.draftRisks[projectID]...)
+		s.store.mu.RUnlock()
+		writeJSON(w, http.StatusOK, nonNilSlice(out))
+		return
+	}
+	gp, ok := s.govStore()
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "governance persistence unavailable")
+		return
+	}
+	rows, err := gp.ListDraftRisks(r.Context(), projectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to load draft risks")
+		return
+	}
+	out := make([]DraftRiskRecord, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, mapPGDraftToAPI(row))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -155,13 +197,36 @@ type decideDraftReq struct {
 	Decision string `json:"decision"`
 }
 
+func (s *Server) applyDraftDecision(ctx context.Context, in storage.DraftDecisionInput) (DraftRiskRecord, int, string) {
+	if s.pg != nil {
+		gp, ok := s.govStore()
+		if !ok {
+			return DraftRiskRecord{}, http.StatusInternalServerError, "governance persistence unavailable"
+		}
+		rec, err := gp.DecideDraftRisk(ctx, in)
+		if errors.Is(err, sql.ErrNoRows) {
+			return DraftRiskRecord{}, http.StatusNotFound, "draft risk not found"
+		}
+		if err != nil {
+			return DraftRiskRecord{}, http.StatusInternalServerError, "failed to decide draft risk"
+		}
+		return mapPGDraftToAPI(rec), 0, ""
+	}
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	list := s.store.draftRisks[in.ProjectID]
+	for i := range list {
+		if list[i].ID == in.DraftID {
+			list[i].Status = in.Decision
+			return list[i], 0, ""
+		}
+	}
+	return DraftRiskRecord{}, http.StatusNotFound, "draft risk not found"
+}
+
 func (s *Server) handleDecideDraftRisk(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("projectID")
-	draftID := r.PathValue("draftID")
-	claims, _ := auth.ClaimsFromContext(r.Context())
-	role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
-	if err != nil || role != auth.RoleManager {
-		writeErr(w, http.StatusForbidden, "manager role on this project is required")
+	projectID, claims, ok := s.requireManagerDecision(w, r)
+	if !ok {
 		return
 	}
 	var req decideDraftReq
@@ -174,31 +239,20 @@ func (s *Server) handleDecideDraftRisk(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "decision must be PROMOTED or REJECTED")
 		return
 	}
-
-	s.store.mu.Lock()
-	list := s.store.draftRisks[projectID]
-	foundIdx := -1
-	for i := range list {
-		if list[i].ID == draftID {
-			foundIdx = i
-			break
-		}
+	newRiskID := ""
+	if decision == "PROMOTED" {
+		newRiskID = newUUIDv4()
 	}
-	if foundIdx < 0 {
-		s.store.mu.Unlock()
-		writeErr(w, http.StatusNotFound, "draft risk not found")
+	draftID := r.PathValue("draftID")
+	updated, code, msg := s.applyDraftDecision(r.Context(), storage.DraftDecisionInput{ProjectID: projectID, DraftID: draftID, Decision: decision, NewRiskID: newRiskID})
+	if code != 0 {
+		writeErr(w, code, msg)
 		return
 	}
-	list[foundIdx].Status = decision
-	updated := list[foundIdx]
-	s.store.draftRisks[projectID] = list
-	s.store.mu.Unlock()
-
-	entry := s.appendAuditEvent(
-		projectID,
-		claims.Sub,
-		"DRAFT_RISK_"+decision,
-		fmt.Sprintf(`{"draft_id":"%s","decision":"%s"}`, draftID, decision),
-	)
+	entry, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "DRAFT_RISK_" + decision, payloadCanonical: marshalCanonicalMeta(map[string]string{"draft_id": draftID, "decision": decision})})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"draft_risk": updated, "audit_entry": entry})
 }

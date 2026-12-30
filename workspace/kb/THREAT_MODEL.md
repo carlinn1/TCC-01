@@ -1,4 +1,4 @@
-<!-- aegis-surface-hash: 377002cf0ac73540 -->
+<!-- aegis-surface-hash: cdb2461d58e854ee -->
 # Threat Model — Gêmeo Digital Governado (STRIDE × OWASP LLM 2025)
 
 > **Fonte de Verdade:** Seções 4.4 e 4.5 de [Docs/monografia/Main.tex](../../Docs/monografia/Main.tex).
@@ -53,3 +53,11 @@
 - **Anti-spoofing de Nome (CWE-150):** `auth.SanitizeDisplayName` remove ASCII `< 0x20`/`0x7f` e caracteres bidi/invisíveis Unicode (`unicode.Cf`) em `POST /api/v1/auth/register`, `PATCH /api/v1/users/me`, `fetchGitHubProfile` e `fetchGoogleUserInfo`, rejeitando payloads não vazios cujo resultado sanitizado seja vazio ou `> 120` runes com `400 Bad Request`.
 - **Escopo de Credencial em `POST /api/v1/users/me/sync-github-name`:** usa estritamente o token encriptado do próprio `claims.Sub` (nunca token de integração de projeto ou de terceiros), cliente HTTP hardened (`s.oauthHTTPClient()` com timeout), throttle leve por usuário e resposta amigável em `401` (token expirado/revogado) ou `422` (`RawName` vazio no GitHub).
 - **CSP Estrita no Frontend:** remoção do atributo `style={{ width }}` inline em `milestones.tsx`, substituído por barra `<svg role="progressbar">` compatível com `style-src 'self' 'nonce-...'`.
+
+---
+
+## 7. Hardening de Persistência PostgreSQL 16 & Privilégio Mínimo (Issue `#4`)
+- **Fim do superusuário em runtime (`gdg_admin` → `gdg_app_login`):** `core-pm` e `sim-worker` conectam estritamente com `gdg_app_login` (`LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION IN ROLE gdg_app`). `UPDATE`/`DELETE`/`TRUNCATE` em `audit_logs` e `audit_anchors` permanecem revogados para `PUBLIC`, `gdg_app` e `gdg_app_login`, além das triggers bloqueantes (`RNF03`/`CA2`).
+- **Hardening de `SECURITY DEFINER`:** `fn_audit_logs_chain_insert()` usa `SECURITY DEFINER SET search_path = public, pg_temp` (prevenindo *search_path hijacking* CWE-426) e `REVOKE ALL ON FUNCTION fn_audit_logs_chain_insert() FROM PUBLIC`.
+- **Proteção da tabela técnica `schema_migrations` e provisionamento de credencial:** `REVOKE ALL ON TABLE schema_migrations FROM PUBLIC, gdg_app, gdg_app_login`; senha de `gdg_app_login` configurada exclusivamente por `cmd/migrate` via `set_config(..., true)` + `DO $$ EXECUTE format(...) $$` na mesma transação (zero senha hardcoded em SQL ou logs).
+- **Deduplicação durável de webhooks antes de efeitos colaterais:** `InsertProjectEventIfNew` (`ON CONFLICT (delivery_id) DO NOTHING`) executa **antes** de `removeMemberInternal` e `appendAuditEvent`, eliminando *replay* após restart ou entre múltiplas instâncias.

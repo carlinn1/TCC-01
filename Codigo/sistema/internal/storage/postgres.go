@@ -35,6 +35,11 @@ type DBExecutor interface {
 	QueryContext(ctx context.Context, query string, args ...any) (RowsScanner, error)
 }
 
+// TxExecutor is an optional extension implemented by adapters that support ACID transactions (GF-06).
+type TxExecutor interface {
+	WithTx(ctx context.Context, fn func(tx DBExecutor) error) error
+}
+
 const (
 	sqlInsertProject = `
 INSERT INTO projects (id, name, target_days, state_version, baseline_version, c_rev, lambda)
@@ -82,6 +87,16 @@ func NewPostgresRepository(db DBExecutor) (*PostgresRepository, error) {
 		return nil, errors.New("db executor is required")
 	}
 	return &PostgresRepository{db: db}, nil
+}
+
+// WithTx executes fn inside an ACID database transaction when the underlying DBExecutor supports it (GF-06).
+func (r *PostgresRepository) WithTx(ctx context.Context, fn func(tx *PostgresRepository) error) error {
+	if txDB, ok := r.db.(TxExecutor); ok {
+		return txDB.WithTx(ctx, func(tx DBExecutor) error {
+			return fn(&PostgresRepository{db: tx})
+		})
+	}
+	return fn(r)
 }
 
 // CreateProject persists a validated project using parameterized SQL.

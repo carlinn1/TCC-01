@@ -2,8 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -32,10 +31,10 @@ type githubUserLookup interface {
 }
 
 type notificationPersister interface {
-	UpsertNotification(ctx context.Context, n storage.NotificationRecord) error
+	UpsertNotification(ctx context.Context, n storage.NotificationRecord) (string, error)
 	ListNotificationsByRecipient(ctx context.Context, recipientID string) ([]storage.NotificationRecord, error)
 	ListNotificationsByProject(ctx context.Context, projectID string) ([]storage.NotificationRecord, error)
-	UpdateNotificationStatus(ctx context.Context, id, status string, respondedAt time.Time) error
+	UpdateNotificationStatus(ctx context.Context, up storage.NotificationStatusUpdate) error
 }
 
 type inviteRequest struct {
@@ -54,6 +53,12 @@ type collabNotifyParams struct {
 	owner       string
 	repo        string
 	inviter     storage.UserRecord
+}
+
+type inviteDecisionCtx struct {
+	notif  ProjectNotification
+	userID string
+	action string
 }
 
 func (s *Server) notifStore() (notificationPersister, bool) {
@@ -78,36 +83,30 @@ func (s *Server) findUserByGitHubUsername(ctx context.Context, login string) (st
 	return storage.UserRecord{}, false
 }
 
-func (s *Server) createOrRefreshInvite(ctx context.Context, req inviteRequest) ProjectNotification {
+func (s *Server) createOrRefreshInvite(ctx context.Context, req inviteRequest) (ProjectNotification, error) {
 	now := time.Now().UTC()
-	notif := s.upsertInMemoryInvite(req, now)
-	if p, ok := s.notifStore(); ok {
-		_ = p.UpsertNotification(ctx, storage.NotificationRecord{
+	if s.pg != nil {
+		p, ok := s.notifStore()
+		if !ok {
+			return ProjectNotification{}, errors.New("notification persistence unavailable")
+		}
+		notif := ProjectNotification{
+			ID: newUUIDv4(), ProjectID: req.projectID, ProjectName: req.projectName, Repository: req.repository,
+			RecipientID: req.recipient.ID, InvitedByID: req.inviter.ID, InvitedByName: req.inviter.Name,
+			Role: req.role, Status: "PENDING", CreatedAt: now,
+		}
+		persistedID, err := p.UpsertNotification(ctx, storage.NotificationRecord{
 			ID: notif.ID, ProjectID: notif.ProjectID, ProjectName: notif.ProjectName, Repository: notif.Repository,
 			RecipientID: notif.RecipientID, InvitedByID: notif.InvitedByID, InvitedByName: notif.InvitedByName,
 			Role: notif.Role, Status: notif.Status, CreatedAt: notif.CreatedAt,
 		})
-	}
-	return notif
-}
-
-func (s *Server) upsertInMemoryInvite(req inviteRequest, now time.Time) ProjectNotification {
-	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
-	for i := range s.store.notifications {
-		n := &s.store.notifications[i]
-		if n.ProjectID == req.projectID && n.RecipientID == req.recipient.ID && n.Status == "PENDING" {
-			n.Role, n.InvitedByID, n.InvitedByName, n.CreatedAt = req.role, req.inviter.ID, req.inviter.Name, now
-			return *n
+		if err != nil {
+			return ProjectNotification{}, err
 		}
+		notif.ID = persistedID
+		return notif, nil
 	}
-	notif := ProjectNotification{
-		ID: newUUIDv4(), ProjectID: req.projectID, ProjectName: req.projectName, Repository: req.repository,
-		RecipientID: req.recipient.ID, InvitedByID: req.inviter.ID, InvitedByName: req.inviter.Name,
-		Role: req.role, Status: "PENDING", CreatedAt: now,
-	}
-	s.store.notifications = append(s.store.notifications, notif)
-	return notif
+	return s.upsertInMemoryInvite(req, now), nil
 }
 
 func (s *Server) notifyMatchingGitHubCollaborators(ctx context.Context, p collabNotifyParams) int {
@@ -127,7 +126,9 @@ func (s *Server) notifyMatchingGitHubCollaborators(ctx context.Context, p collab
 			continue
 		}
 		role := deriveGitHubRole(c.Permissions.Admin, c.Permissions.Maintain, c.Permissions.Push)
-		s.createOrRefreshInvite(ctx, inviteRequest{projectID: p.projectID, projectName: p.projectName, repository: fullName, recipient: target, inviter: p.inviter, role: role})
+		if _, err := s.createOrRefreshInvite(ctx, inviteRequest{projectID: p.projectID, projectName: p.projectName, repository: fullName, recipient: target, inviter: p.inviter, role: role}); err != nil {
+			continue
+		}
 		count++
 	}
 	return count
@@ -143,29 +144,32 @@ func countPendingNotifications(items []ProjectNotification) int {
 	return pending
 }
 
-func (s *Server) listMemoryNotificationsForUser(userID string) []ProjectNotification {
-	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-	items := make([]ProjectNotification, 0)
-	for i := len(s.store.notifications) - 1; i >= 0; i-- {
-		if s.store.notifications[i].RecipientID == userID {
-			items = append(items, s.store.notifications[i])
-		}
+func (s *Server) listNotificationsForPG(ctx context.Context, userID string) ([]ProjectNotification, bool, error) {
+	p, ok := s.notifStore()
+	if !ok {
+		return nil, false, nil
 	}
-	return items
+	rows, err := p.ListNotificationsByRecipient(ctx, userID)
+	if err != nil {
+		return nil, true, err
+	}
+	items := make([]ProjectNotification, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, toAPINotification(row))
+	}
+	return items, true, nil
 }
 
 func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	if p, ok := s.notifStore(); ok {
-		if rows, err := p.ListNotificationsByRecipient(r.Context(), claims.Sub); err == nil {
-			items := make([]ProjectNotification, 0, len(rows))
-			for _, row := range rows {
-				items = append(items, toAPINotification(row))
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"items": items, "pending_count": countPendingNotifications(items)})
+	if s.pg != nil {
+		items, handled, err := s.listNotificationsForPG(r.Context(), claims.Sub)
+		if err != nil || !handled {
+			writeErr(w, http.StatusInternalServerError, "failed to load notifications")
 			return
 		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items, "pending_count": countPendingNotifications(items)})
+		return
 	}
 	items := s.listMemoryNotificationsForUser(claims.Sub)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "pending_count": countPendingNotifications(items)})
@@ -190,7 +194,14 @@ func (s *Server) acceptInviteMembership(ctx context.Context, userID string, n Pr
 	return 0, ""
 }
 
-func (s *Server) persistNotificationDecision(ctx context.Context, n ProjectNotification, now time.Time) {
+func (s *Server) persistNotificationDecision(ctx context.Context, n ProjectNotification, now time.Time) error {
+	if s.pg != nil {
+		p, ok := s.notifStore()
+		if !ok {
+			return errors.New("notification persistence unavailable")
+		}
+		return p.UpdateNotificationStatus(ctx, storage.NotificationStatusUpdate{ID: n.ID, Status: n.Status, RespondedAt: now})
+	}
 	s.store.mu.Lock()
 	for i := range s.store.notifications {
 		if s.store.notifications[i].ID == n.ID {
@@ -199,9 +210,7 @@ func (s *Server) persistNotificationDecision(ctx context.Context, n ProjectNotif
 		}
 	}
 	s.store.mu.Unlock()
-	if p, ok := s.notifStore(); ok {
-		_ = p.UpdateNotificationStatus(ctx, n.ID, n.Status, now)
-	}
+	return nil
 }
 
 func parseInviteAction(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -224,7 +233,11 @@ func (s *Server) handleRespondNotification(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	n, found := s.findNotificationByID(r.Context(), claims.Sub, r.PathValue("notificationID"))
+	n, found, err := s.findNotificationByID(r.Context(), claims.Sub, r.PathValue("notificationID"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to load notification")
+		return
+	}
 	if !found {
 		writeErr(w, http.StatusNotFound, "notification not found")
 		return
@@ -243,223 +256,56 @@ func (s *Server) handleRespondNotification(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	s.finalizeInviteDecision(r.Context(), w, n, claims.Sub, action)
+	s.finalizeInviteDecision(r.Context(), w, inviteDecisionCtx{notif: n, userID: claims.Sub, action: action})
 }
 
-func (s *Server) finalizeInviteDecision(ctx context.Context, w http.ResponseWriter, n ProjectNotification, userID, action string) {
+func (s *Server) finalizeInviteDecision(ctx context.Context, w http.ResponseWriter, dc inviteDecisionCtx) {
 	now := time.Now().UTC()
-	auditAction := "INVITE_DECLINED"
+	auditAction, n := "INVITE_DECLINED", dc.notif
 	n.Status = "DECLINED"
-	if action == "accept" {
-		n.Status = "ACCEPTED"
-		auditAction = "INVITE_ACCEPTED"
+	if dc.action == "accept" {
+		n.Status, auditAction = "ACCEPTED", "INVITE_ACCEPTED"
 	}
 	n.RespondedAt = &now
-	s.persistNotificationDecision(ctx, n, now)
-	s.appendAuditEvent(n.ProjectID, userID, auditAction, fmt.Sprintf(`{"notification_id":"%s","role":"%s"}`, n.ID, n.Role))
+	if err := s.persistNotificationDecision(ctx, n, now); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to update notification")
+		return
+	}
+	meta := marshalCanonicalMeta(map[string]any{"notification_id": n.ID, "role": n.Role})
+	if _, err := s.appendAuditEvent(ctx, auditEventInput{projectID: n.ProjectID, actorID: dc.userID, actionType: auditAction, payloadCanonical: meta}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"notification": n})
 }
 
-func (s *Server) findNotificationByID(ctx context.Context, userID, notifID string) (ProjectNotification, bool) {
+func (s *Server) findNotificationByID(ctx context.Context, userID, notifID string) (ProjectNotification, bool, error) {
+	if s.pg != nil {
+		return s.findNotificationByIDPG(ctx, userID, notifID)
+	}
 	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
 	for _, n := range s.store.notifications {
 		if n.ID == notifID {
-			s.store.mu.RUnlock()
-			return n, true
+			return n, true, nil
 		}
 	}
-	s.store.mu.RUnlock()
+	return ProjectNotification{}, false, nil
+}
+
+func (s *Server) findNotificationByIDPG(ctx context.Context, userID, notifID string) (ProjectNotification, bool, error) {
 	p, ok := s.notifStore()
 	if !ok {
-		return ProjectNotification{}, false
+		return ProjectNotification{}, false, errors.New("notification persistence unavailable")
 	}
 	rows, err := p.ListNotificationsByRecipient(ctx, userID)
 	if err != nil {
-		return ProjectNotification{}, false
+		return ProjectNotification{}, false, err
 	}
 	for _, row := range rows {
 		if row.ID == notifID {
-			return toAPINotification(row), true
+			return toAPINotification(row), true, nil
 		}
 	}
-	return ProjectNotification{}, false
-}
-
-type sendProjectInviteReq struct {
-	GitHubUsername string    `json:"github_username"`
-	Email          string    `json:"email"`
-	Role           auth.Role `json:"role"`
-}
-
-func isValidRole(role auth.Role) bool {
-	return role == auth.RoleManager || role == auth.RoleDeveloper || role == auth.RoleAuditor
-}
-
-func (s *Server) projectDisplayMeta(projectID string) (string, string) {
-	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-	projName := projectID
-	if p, ok := s.store.projects[projectID]; ok && p.Name != "" {
-		projName = p.Name
-	}
-	repo := projName
-	if gh, ok := s.store.github[projectID]; ok && gh.RepoOwner != "" && gh.RepoName != "" {
-		repo = gh.RepoOwner + "/" + gh.RepoName
-	}
-	return projName, repo
-}
-
-func (s *Server) parseSendInviteReq(w http.ResponseWriter, r *http.Request) (string, string, auth.Role, bool) {
-	var req sendProjectInviteReq
-	if err := decodeStrictJSON(w, r, MaxRequestBodyBytes, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid invite payload")
-		return "", "", "", false
-	}
-	if !isValidRole(req.Role) {
-		writeErr(w, http.StatusBadRequest, "invalid role")
-		return "", "", "", false
-	}
-	emailRaw := strings.TrimSpace(req.Email)
-	loginRaw := strings.TrimPrefix(strings.TrimSpace(req.GitHubUsername), "@")
-	if emailRaw != "" {
-		email, err := auth.NormalizeEmail(emailRaw)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return "", "", "", false
-		}
-		return "", email, req.Role, true
-	}
-	login, err := auth.ValidateGitHubUsername(loginRaw)
-	if err != nil || login == "" {
-		writeErr(w, http.StatusBadRequest, "invalid github_username or email")
-		return "", "", "", false
-	}
-	return login, "", req.Role, true
-}
-
-func (s *Server) findInviteTarget(ctx context.Context, login, email string) (storage.UserRecord, bool) {
-	if email != "" {
-		if u, err := s.users.GetUserByEmail(ctx, email); err == nil {
-			return u, true
-		}
-		return storage.UserRecord{}, false
-	}
-	return s.findUserByGitHubUsername(ctx, login)
-}
-
-func (s *Server) handleSendProjectInvite(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("projectID")
-	claims, _ := auth.ClaimsFromContext(r.Context())
-	if role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err != nil || role != auth.RoleManager {
-		writeErr(w, http.StatusForbidden, "only project MANAGER can invite collaborators")
-		return
-	}
-	login, email, reqRole, ok := s.parseSendInviteReq(w, r)
-	if !ok {
-		return
-	}
-	target, found := s.findInviteTarget(r.Context(), login, email)
-	if !found {
-		writeErr(w, http.StatusNotFound, "user not found on Tática yet; ask them to log in first")
-		return
-	}
-	// GF-04 / GF-05: AUDITOR may follow the project inside Tática without GitHub access (e.g., professor/EPS).
-	// DEVELOPER and MANAGER strictly require GitHub repository collaborator verification.
-	if reqRole != auth.RoleAuditor {
-		checkLogin := login
-		if checkLogin == "" {
-			checkLogin = target.GitHubUsername
-		}
-		if err := s.verifyGitHubCollaboratorForInvite(r.Context(), ghInviteVerify{projectID: projectID, inviterID: claims.Sub, targetLogin: checkLogin}); err != nil {
-			writeErr(w, http.StatusForbidden, err.Error())
-			return
-		}
-	}
-	inviter, err := s.users.GetUserByID(r.Context(), claims.Sub)
-	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "inviter not found")
-		return
-	}
-	projName, repo := s.projectDisplayMeta(projectID)
-	notif := s.createOrRefreshInvite(r.Context(), inviteRequest{projectID: projectID, projectName: projName, repository: repo, recipient: target, inviter: inviter, role: reqRole})
-	identifier := target.GitHubUsername
-	if identifier == "" {
-		identifier = target.Email
-	}
-	auditMeta, _ := json.Marshal(map[string]any{"notification_id": notif.ID, "target": identifier, "role": reqRole})
-	s.appendAuditEvent(projectID, claims.Sub, "INVITE_SENT", string(auditMeta))
-	writeJSON(w, http.StatusCreated, notif)
-}
-
-type notificationDeleter interface {
-	DeleteNotification(ctx context.Context, id, recipientID string) error
-}
-
-func (s *Server) handleDeleteNotification(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.ClaimsFromContext(r.Context())
-	notifID := r.PathValue("notificationID")
-	n, found := s.findNotificationByID(r.Context(), claims.Sub, notifID)
-	if !found {
-		writeErr(w, http.StatusNotFound, "notification not found")
-		return
-	}
-	if n.RecipientID != claims.Sub {
-		writeErr(w, http.StatusForbidden, "cannot delete another user's notification")
-		return
-	}
-	if del, ok := s.users.(notificationDeleter); ok {
-		if err := del.DeleteNotification(r.Context(), notifID, claims.Sub); err != nil {
-			writeErr(w, http.StatusInternalServerError, "failed to delete notification")
-			return
-		}
-	}
-	s.store.mu.Lock()
-	for i := range s.store.notifications {
-		if s.store.notifications[i].ID == notifID && s.store.notifications[i].RecipientID == claims.Sub {
-			s.store.notifications = append(s.store.notifications[:i], s.store.notifications[i+1:]...)
-			break
-		}
-	}
-	s.store.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": notifID})
-}
-
-func (s *Server) loadProjectInvitesSnapshot(ctx context.Context, projectID string) []ProjectNotification {
-	if p, ok := s.notifStore(); ok {
-		if rows, err := p.ListNotificationsByProject(ctx, projectID); err == nil {
-			out := make([]ProjectNotification, 0, len(rows))
-			for _, row := range rows {
-				out = append(out, toAPINotification(row))
-			}
-			return out
-		}
-	}
-	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-	var out []ProjectNotification
-	for i := len(s.store.notifications) - 1; i >= 0; i-- {
-		if s.store.notifications[i].ProjectID == projectID {
-			out = append(out, s.store.notifications[i])
-		}
-	}
-	return out
-}
-
-func (s *Server) handleListProjectInvites(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("projectID")
-	claims, _ := auth.ClaimsFromContext(r.Context())
-	if role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err != nil || role != auth.RoleManager {
-		writeErr(w, http.StatusForbidden, "only project MANAGER can view project invites")
-		return
-	}
-	snapshot := s.loadProjectInvitesSnapshot(r.Context(), projectID)
-	out := make([]map[string]any, 0, len(snapshot))
-	for _, n := range snapshot {
-		ghLogin := ""
-		if u, err := s.users.GetUserByID(r.Context(), n.RecipientID); err == nil {
-			ghLogin = u.GitHubUsername
-		}
-		out = append(out, map[string]any{"id": n.ID, "github_username": ghLogin, "role": n.Role, "status": n.Status, "created_at": n.CreatedAt})
-	}
-	writeJSON(w, http.StatusOK, out)
+	return ProjectNotification{}, false, nil
 }

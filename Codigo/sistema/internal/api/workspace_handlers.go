@@ -2,10 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
-	"github.com/carlinn1/tcc-sistema/internal/audit"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
@@ -29,6 +29,23 @@ func (s *Server) isRepoOwner(ctx context.Context, projectID, userID string) bool
 	return strings.EqualFold(strings.TrimSpace(u.GitHubUsername), strings.TrimSpace(cfg.RepoOwner))
 }
 
+func (s *Server) persistProjectIcon(ctx context.Context, projectID, icon string) error {
+	if s.pg != nil {
+		p, ok := s.pg.(projectIconPersister)
+		if !ok {
+			return errors.New("project icon persistence unavailable")
+		}
+		return p.UpdateProjectIcon(ctx, projectID, icon)
+	}
+	s.store.mu.Lock()
+	if proj, ok := s.store.projects[projectID]; ok {
+		proj.IconDataURL = icon
+		s.store.projects[projectID] = proj
+	}
+	s.store.mu.Unlock()
+	return nil
+}
+
 func (s *Server) handleUpdateProjectIcon(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	claims, _ := auth.ClaimsFromContext(r.Context())
@@ -50,19 +67,14 @@ func (s *Server) handleUpdateProjectIcon(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	if p, ok := s.pg.(projectIconPersister); ok {
-		if err := p.UpdateProjectIcon(r.Context(), projectID, icon); err != nil {
-			writeErr(w, http.StatusInternalServerError, "failed to persist project icon")
-			return
-		}
+	if err := s.persistProjectIcon(r.Context(), projectID, icon); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to persist project icon")
+		return
 	}
-	s.store.mu.Lock()
-	if proj, ok := s.store.projects[projectID]; ok {
-		proj.IconDataURL = icon
-		s.store.projects[projectID] = proj
+	if _, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "PROJECT_ICON_UPDATED", payloadCanonical: marshalCanonicalMeta(map[string]bool{"has_icon": icon != ""})}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
+		return
 	}
-	s.store.mu.Unlock()
-	s.appendAuditEvent(projectID, claims.Sub, "PROJECT_ICON_UPDATED", `{"has_icon":`+map[bool]string{true: "true", false: "false"}[icon != ""]+`}`)
 	writeJSON(w, http.StatusOK, map[string]any{"project_id": projectID, "icon_data_url": icon})
 }
 
@@ -72,36 +84,52 @@ type projectListItem struct {
 	Repository string    `json:"repository,omitempty"`
 }
 
-func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.ClaimsFromContext(r.Context())
-	if s.pg != nil {
-		projects, err := s.pg.ListProjectsByUser(r.Context(), claims.Sub)
-		if err == nil {
-			out := make([]projectListItem, 0, len(projects))
-			for _, p := range projects {
-				role, _ := s.users.GetMemberRole(r.Context(), p.ID, claims.Sub)
-				repoName := ""
-				if gh, err := s.pg.GetGitHubIntegration(r.Context(), p.ID); err == nil && gh.RepoOwner != "" && gh.RepoName != "" {
-					repoName = gh.RepoOwner + "/" + gh.RepoName
-				}
-				out = append(out, projectListItem{Project: p, Role: role, Repository: repoName})
-			}
-			writeJSON(w, http.StatusOK, out)
-			return
-		}
+func (s *Server) listProjectsPG(ctx context.Context, userID string) ([]projectListItem, error) {
+	projects, err := s.pg.ListProjectsByUser(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
+	out := make([]projectListItem, 0, len(projects))
+	for _, p := range projects {
+		role, _ := s.users.GetMemberRole(ctx, p.ID, userID)
+		repoName := ""
+		if gh, err := s.pg.GetGitHubIntegration(ctx, p.ID); err == nil && gh.RepoOwner != "" && gh.RepoName != "" {
+			repoName = gh.RepoOwner + "/" + gh.RepoName
+		}
+		out = append(out, projectListItem{Project: p, Role: role, Repository: repoName})
+	}
+	return out, nil
+}
+
+func (s *Server) listProjectsMemory(ctx context.Context, userID string) []projectListItem {
 	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
 	out := make([]projectListItem, 0)
 	for _, p := range s.store.projects {
-		if role, err := s.users.GetMemberRole(r.Context(), p.ID, claims.Sub); err == nil {
-			repoName := ""
-			if gh, ok := s.store.github[p.ID]; ok && gh.RepoOwner != "" && gh.RepoName != "" {
-				repoName = gh.RepoOwner + "/" + gh.RepoName
-			}
-			out = append(out, projectListItem{Project: p, Role: role, Repository: repoName})
+		role, err := s.users.GetMemberRole(ctx, p.ID, userID)
+		if err != nil {
+			continue
 		}
+		repoName := ""
+		if gh, ok := s.store.github[p.ID]; ok && gh.RepoOwner != "" && gh.RepoName != "" {
+			repoName = gh.RepoOwner + "/" + gh.RepoName
+		}
+		out = append(out, projectListItem{Project: p, Role: role, Repository: repoName})
 	}
-	s.store.mu.RUnlock()
+	return out
+}
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	if s.pg == nil {
+		writeJSON(w, http.StatusOK, s.listProjectsMemory(r.Context(), claims.Sub))
+		return
+	}
+	out, err := s.listProjectsPG(r.Context(), claims.Sub)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to load projects")
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -118,9 +146,18 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "failed to archive project")
 			return
 		}
-		_ = s.pg.InsertAuditLog(r.Context(), projectID, claims.Sub, "ARCHIVE_PROJECT", `{"archived":true}`)
+		if err := s.pg.InsertAuditLog(r.Context(), storage.AuditLogInput{ProjectID: projectID, ActorID: claims.Sub, ActionType: "ARCHIVE_PROJECT", PayloadCanonical: `{"archived":true}`}); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to append audit log")
+			return
+		}
 	}
+	s.clearMemoryProject(projectID)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "project_id": projectID})
+}
+
+func (s *Server) clearMemoryProject(projectID string) {
 	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
 	delete(s.store.projects, projectID)
 	delete(s.store.tasks, projectID)
 	delete(s.store.deps, projectID)
@@ -128,8 +165,6 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	delete(s.store.proposals, projectID)
 	delete(s.store.draftRisks, projectID)
 	delete(s.store.auditLogs, projectID)
-	s.store.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "project_id": projectID})
 }
 
 type memberRemover interface {
@@ -164,147 +199,85 @@ func (s *Server) checkNotLastManager(ctx context.Context, projectID string, role
 	return 0, ""
 }
 
+func (s *Server) leaveProjectLocked(ctx context.Context, projectID, userID string) (int, string) {
+	role, err := s.users.GetMemberRole(ctx, projectID, userID)
+	if err != nil {
+		return http.StatusForbidden, "not a member of this project"
+	}
+	if code, msg := s.checkNotLastManager(ctx, projectID, role); code != 0 {
+		return code, msg
+	}
+	if err := s.removeMemberInternal(ctx, projectID, userID); err != nil {
+		return http.StatusInternalServerError, "failed to leave project"
+	}
+	return 0, ""
+}
+
 func (s *Server) handleLeaveProject(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	s.store.mu.Lock()
-	role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
-	if err != nil {
-		s.store.mu.Unlock()
-		writeErr(w, http.StatusForbidden, "not a member of this project")
-		return
+	if s.pg == nil {
+		s.store.mu.Lock()
 	}
-	if code, msg := s.checkNotLastManager(r.Context(), projectID, role); code != 0 {
+	code, msg := s.leaveProjectLocked(r.Context(), projectID, claims.Sub)
+	if s.pg == nil {
 		s.store.mu.Unlock()
+	}
+	if code != 0 {
 		writeErr(w, code, msg)
 		return
 	}
-	if err := s.removeMemberInternal(r.Context(), projectID, claims.Sub); err != nil {
-		s.store.mu.Unlock()
-		writeErr(w, http.StatusInternalServerError, "failed to leave project")
+	if _, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "MEMBER_LEFT_PROJECT", payloadCanonical: `{"scope":"tatica_only"}`}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
 		return
 	}
-	s.store.mu.Unlock()
-	s.appendAuditEvent(projectID, claims.Sub, "MEMBER_LEFT_PROJECT", `{"scope":"tatica_only"}`)
 	writeJSON(w, http.StatusOK, map[string]any{"left": true, "project_id": projectID})
+}
+
+type memberRemovalInput struct {
+	projectID     string
+	callerID      string
+	targetID      string
+	targetIsOwner bool
+}
+
+func (s *Server) executeMemberRemoval(ctx context.Context, in memberRemovalInput) (int, string) {
+	if s.pg == nil {
+		s.store.mu.Lock()
+		defer s.store.mu.Unlock()
+	}
+	callerRole, err := s.users.GetMemberRole(ctx, in.projectID, in.callerID)
+	if err != nil || callerRole != auth.RoleManager {
+		return http.StatusForbidden, "only project MANAGER can remove members"
+	}
+	targetRole, tErr := s.users.GetMemberRole(ctx, in.projectID, in.targetID)
+	if tErr != nil {
+		return http.StatusNotFound, "member not found in this project"
+	}
+	if in.targetIsOwner && in.callerID != in.targetID {
+		return http.StatusForbidden, "cannot remove the GitHub repository owner; ownership can only be transferred on GitHub"
+	}
+	if code, msg := s.checkNotLastManager(ctx, in.projectID, targetRole); code != 0 {
+		return code, msg
+	}
+	if err := s.removeMemberInternal(ctx, in.projectID, in.targetID); err != nil {
+		return http.StatusInternalServerError, "failed to remove member"
+	}
+	return 0, ""
 }
 
 func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	targetUserID := r.PathValue("userID")
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	// Check repo ownership BEFORE acquiring s.store.mu.Lock() to avoid RLock-under-Lock deadlock.
 	targetIsOwner := s.isRepoOwner(r.Context(), projectID, targetUserID)
-	s.store.mu.Lock()
-	callerRole, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
-	if err != nil || callerRole != auth.RoleManager {
-		s.store.mu.Unlock()
-		writeErr(w, http.StatusForbidden, "only project MANAGER can remove members")
-		return
-	}
-	targetRole, tErr := s.users.GetMemberRole(r.Context(), projectID, targetUserID)
-	if tErr != nil {
-		s.store.mu.Unlock()
-		writeErr(w, http.StatusNotFound, "member not found in this project")
-		return
-	}
-	if targetIsOwner && claims.Sub != targetUserID {
-		s.store.mu.Unlock()
-		writeErr(w, http.StatusForbidden, "cannot remove the GitHub repository owner; ownership can only be transferred on GitHub")
-		return
-	}
-	if code, msg := s.checkNotLastManager(r.Context(), projectID, targetRole); code != 0 {
-		s.store.mu.Unlock()
+	if code, msg := s.executeMemberRemoval(r.Context(), memberRemovalInput{projectID: projectID, callerID: claims.Sub, targetID: targetUserID, targetIsOwner: targetIsOwner}); code != 0 {
 		writeErr(w, code, msg)
 		return
 	}
-	if err := s.removeMemberInternal(r.Context(), projectID, targetUserID); err != nil {
-		s.store.mu.Unlock()
-		writeErr(w, http.StatusInternalServerError, "failed to remove member")
+	if _, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "MEMBER_REMOVED_BY_MANAGER", payloadCanonical: marshalCanonicalMeta(map[string]string{"removed_user_id": targetUserID, "scope": "tatica_only"})}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
 		return
 	}
-	s.store.mu.Unlock()
-	s.appendAuditEvent(projectID, claims.Sub, "MEMBER_REMOVED_BY_MANAGER", `{"removed_user_id":"`+targetUserID+`","scope":"tatica_only"}`)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": true, "project_id": projectID, "user_id": targetUserID})
-}
-
-func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("projectID")
-	if !s.isProjectMember(r, projectID) {
-		writeErr(w, http.StatusForbidden, "not a member of this project")
-		return
-	}
-	if s.pg != nil {
-		if deps, err := s.pg.ListDependencies(r.Context(), projectID); err == nil {
-			writeJSON(w, http.StatusOK, deps)
-			return
-		}
-	}
-	s.store.mu.RLock()
-	deps := append([]domain.Dependency(nil), s.store.deps[projectID]...)
-	s.store.mu.RUnlock()
-	if deps == nil {
-		deps = []domain.Dependency{}
-	}
-	writeJSON(w, http.StatusOK, deps)
-}
-
-func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("projectID")
-	if !s.isProjectMember(r, projectID) {
-		writeErr(w, http.StatusForbidden, "not a member of this project")
-		return
-	}
-	if s.pg != nil {
-		if logs, err := s.pg.ListAuditLogs(r.Context(), projectID, 50, 0); err == nil && len(logs) > 0 {
-			writeJSON(w, http.StatusOK, logs)
-			return
-		}
-	}
-	s.store.mu.RLock()
-	logs := append([]audit.LogEntry(nil), s.store.auditLogs[projectID]...)
-	s.store.mu.RUnlock()
-	if logs == nil {
-		logs = []audit.LogEntry{}
-	}
-	writeJSON(w, http.StatusOK, logs)
-}
-
-func (s *Server) handleListProjectEvents(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("projectID")
-	if !s.isProjectMember(r, projectID) {
-		writeErr(w, http.StatusForbidden, "not a member of this project")
-		return
-	}
-	if s.pg != nil {
-		if events, err := s.pg.ListProjectEvents(r.Context(), projectID); err == nil {
-			writeJSON(w, http.StatusOK, events)
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, []storage.ProjectEventRecord{})
-}
-
-func (s *Server) handleListAuditAnchors(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("projectID")
-	if !s.isProjectMember(r, projectID) {
-		writeErr(w, http.StatusForbidden, "not a member of this project")
-		return
-	}
-	if s.pg != nil {
-		if anchors, err := s.pg.ListAuditAnchors(r.Context(), projectID); err == nil {
-			writeJSON(w, http.StatusOK, anchors)
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, []storage.AnchorRecord{})
-}
-
-func (s *Server) isProjectMember(r *http.Request, projectID string) bool {
-	claims, ok := auth.ClaimsFromContext(r.Context())
-	if !ok {
-		return false
-	}
-	_, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
-	return err == nil
 }

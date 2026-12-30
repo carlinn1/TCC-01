@@ -4,6 +4,11 @@ services:
     ports: !reset []
     restart: unless-stopped
 
+  migrate:
+    container_name: !reset null
+    image: tatica-migrate:${TATICA_RELEASE:?set TATICA_RELEASE}
+    restart: "no"
+
   core-pm:
     container_name: !reset null
     image: tatica-core:${TATICA_RELEASE:?set TATICA_RELEASE}
@@ -21,6 +26,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  sim-worker:
+    container_name: !reset null
+    image: tatica-sim-worker:${TATICA_RELEASE:?set TATICA_RELEASE}
+    restart: unless-stopped
 
   web:
     container_name: !reset null

@@ -21,49 +21,46 @@ import (
 // GF-05: allow data: exclusively for img-src (avatars) while keeping script-src 'self' and object-src 'none'.
 const strictCSP = "default-src 'self'; script-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
-func main() {
-	loadLocalEnvFile(".env")
-	port := envOrDefault("PORT", "8080")
-	allowedOrigin := envOrDefault("CORS_ORIGIN", "http://localhost:3000")
-	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	jwtSecret := resolveJWTSecret(dbURL)
-	if dbURL != "" && len(strings.TrimSpace(os.Getenv("SECRETS_ENCRYPTION_KEY"))) != 32 {
-		log.Fatal("[core-pm] SECRETS_ENCRYPTION_KEY (32 bytes) is required when DATABASE_URL is configured (GF-03)")
-	}
-
-	verifier, err := auth.NewVerifier(jwtSecret)
-	if err != nil {
-		log.Fatalf("[core-pm] init jwt verifier: %v", err)
-	}
-
-	userStore, cleanup := initUserStore(dbURL)
-	defer cleanup()
-
-	if strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) != "" {
-		log.Println("[core-pm] LLM provider: gemini-2.5-flash (live)")
-	} else {
-		log.Println("[core-pm] LLM provider: deterministic stub (set GEMINI_API_KEY in Codigo/sistema/.env for live Gemini 2.5 Flash)")
-	}
-
-	apiSrv := api.NewServerWithUsers(api.NewStore(), userStore, verifier)
-	autoSyncCtx, stopAutoSync := context.WithCancel(context.Background())
-	apiSrv.StartAutoSync(autoSyncCtx)
-	defer func() {
-		stopAutoSync()
-		apiSrv.StopAutoSync()
-	}()
+func buildCorePMHandler(apiSrv *api.Server, allowedOrigin string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"core-pm"}`))
 	})
 	mux.Handle("/", apiSrv)
+	return withSecurityAndCORS(mux, allowedOrigin)
+}
 
-	srv := &http.Server{
-		Addr:              "0.0.0.0:" + port,
-		Handler:           withSecurityAndCORS(mux, allowedOrigin),
-		ReadHeaderTimeout: 10 * time.Second,
+func logLLMMode() {
+	if strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) != "" {
+		log.Println("[core-pm] LLM provider: gemini-2.5-flash (live)")
+		return
 	}
+	log.Println("[core-pm] LLM provider: deterministic stub (set GEMINI_API_KEY in Codigo/sistema/.env for live Gemini 2.5 Flash)")
+}
+
+func main() {
+	loadLocalEnvFile(".env")
+	port := envOrDefault("PORT", "8080")
+	allowedOrigin := envOrDefault("CORS_ORIGIN", "http://localhost:3000")
+	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dbURL != "" && len(strings.TrimSpace(os.Getenv("SECRETS_ENCRYPTION_KEY"))) != 32 {
+		log.Fatal("[core-pm] SECRETS_ENCRYPTION_KEY (32 bytes) is required when DATABASE_URL is configured (GF-03)")
+	}
+	verifier, err := auth.NewVerifier(resolveJWTSecret(dbURL))
+	if err != nil {
+		log.Fatalf("[core-pm] init jwt verifier: %v", err)
+	}
+	userStore, cleanup := initUserStore(dbURL)
+	defer cleanup()
+	logLLMMode()
+
+	apiSrv := api.NewServerWithUsers(api.NewStore(), userStore, verifier)
+	autoSyncCtx, stopAutoSync := context.WithCancel(context.Background())
+	apiSrv.StartAutoSync(autoSyncCtx)
+	defer func() { stopAutoSync(); apiSrv.StopAutoSync() }()
+
+	srv := &http.Server{Addr: "0.0.0.0:" + port, Handler: buildCorePMHandler(apiSrv, allowedOrigin), ReadHeaderTimeout: 10 * time.Second}
 	serveWithGracefulShutdown(srv, "core-pm")
 }
 
@@ -127,7 +124,7 @@ func initUserStore(dbURL string) (api.UserStore, func()) {
 		pool.Close()
 		log.Fatalf("[core-pm] postgres repository failed: %v", err)
 	}
-	log.Println("[core-pm] connected to PostgreSQL 16 via pgxpool (full workspace persistence enabled)")
+	log.Println("[core-pm] connected to PostgreSQL 16 via pgxpool (full workspace persistence enabled, restricted runtime role expected)")
 	return repo, pool.Close
 }
 

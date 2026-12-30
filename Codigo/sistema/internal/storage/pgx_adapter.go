@@ -64,6 +64,45 @@ func (a *PgxAdapter) QueryContext(ctx context.Context, query string, args ...any
 	return pgxRowsWrapper{rows: rows}, nil
 }
 
+type pgxTxAdapter struct {
+	tx pgx.Tx
+}
+
+func (a *pgxTxAdapter) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	tag, err := a.tx.Exec(ctx, query, args...)
+	if err != nil {
+		return nil, translatePgxErr(err)
+	}
+	return pgxExecResult{affected: tag.RowsAffected()}, nil
+}
+
+func (a *pgxTxAdapter) QueryRowContext(ctx context.Context, query string, args ...any) RowScanner {
+	return pgxRowWrapper{row: a.tx.QueryRow(ctx, query, args...)}
+}
+
+func (a *pgxTxAdapter) QueryContext(ctx context.Context, query string, args ...any) (RowsScanner, error) {
+	rows, err := a.tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, translatePgxErr(err)
+	}
+	return pgxRowsWrapper{rows: rows}, nil
+}
+
+// WithTx executes fn inside an ACID PostgreSQL transaction with guaranteed rollback on error (GF-06).
+func (a *PgxAdapter) WithTx(ctx context.Context, fn func(tx DBExecutor) error) error {
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return translatePgxErr(err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+	if err := fn(&pgxTxAdapter{tx: tx}); err != nil {
+		return err
+	}
+	return translatePgxErr(tx.Commit(ctx))
+}
+
 func translatePgxErr(err error) error {
 	if err == nil {
 		return nil

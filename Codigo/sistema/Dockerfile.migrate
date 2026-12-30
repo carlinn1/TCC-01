@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1.7
+FROM golang:1.24-alpine AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/migrate/ ./cmd/migrate/
+COPY internal/storage/ ./internal/storage/
+COPY internal/audit/ ./internal/audit/
+COPY internal/auth/ ./internal/auth/
+COPY internal/domain/ ./internal/domain/
+COPY internal/simulation/ ./internal/simulation/
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata \
+    && addgroup -S appgroup \
+    && adduser -S appuser -G appgroup
+WORKDIR /app
+COPY --from=builder /out/migrate /app/migrate
+COPY migrations/ /app/migrations/
+USER appuser
+ENV MIGRATIONS_DIR=/app/migrations
+ENTRYPOINT ["/app/migrate"]
