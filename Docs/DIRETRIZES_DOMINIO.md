@@ -59,3 +59,9 @@ Na sincronização REST (`/repos/{owner}/{repo}/issues`), o `githubsync` complem
 ## 4. Regras de Concorrência Otimista e Segregação Visual
 - Toda aprovação Cat. 2 executa `WHERE id = $1 AND base_state_version = current_state_version`; se a versão avançou, a proposta vira `STALE` e exige nova simulação.
 - A interface mínima exibe apenas *diff* exato + deltas CRN calculados pelo motor; `raw_rationale_unverified` permanece recolhido por padrão e renderizado exclusivamente como texto puro.
+
+---
+
+## 5. Fronteira de Escrita Humana em GitHub Projects v2 (`#19`)
+- A sincronização automatizada GitHub/CI → `core-pm` permanece estritamente uma **Sombra Digital** (zero escrita externa pela IA ou pelo simulador).
+- A criação/vinculação de quadros, adição de itens e movimentação de cartões em **GitHub Projects v2** (`/projects/$projectId/boards`) são operações **exclusivamente manuais e humanas**, sujeitas a RBAC por projeto (`MANAGER` cria/vincula; `MANAGER`/`DEVELOPER` adicionam e movem; `AUDITOR` apenas lê), token pessoal OAuth com escopo `project` (obtido apenas em `mode=connect`) em toda escrita e registro `GITHUB_BOARD_*` em `audit_logs` sem PII ou tokens.

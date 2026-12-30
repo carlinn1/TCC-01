@@ -21,6 +21,7 @@ import { Route as ProjectsProjectIdActivityRouteImport } from './routes/projects
 import { Route as ProjectsProjectIdApprovalsRouteImport } from './routes/projects/$projectId/approvals'
 import { Route as ProjectsProjectIdAssistantRouteImport } from './routes/projects/$projectId/assistant'
 import { Route as ProjectsProjectIdAuditRouteImport } from './routes/projects/$projectId/audit'
+import { Route as ProjectsProjectIdBoardsRouteImport } from './routes/projects/$projectId/boards'
 import { Route as ProjectsProjectIdBottlenecksRouteImport } from './routes/projects/$projectId/bottlenecks'
 import { Route as ProjectsProjectIdDraftRisksRouteImport } from './routes/projects/$projectId/draft-risks'
 import { Route as ProjectsProjectIdEstimatesRouteImport } from './routes/projects/$projectId/estimates'
@@ -91,6 +92,11 @@ const ProjectsProjectIdAuditRoute = ProjectsProjectIdAuditRouteImport.update({
   path: '/audit',
   getParentRoute: () => ProjectsProjectIdRoute,
 } as any)
+const ProjectsProjectIdBoardsRoute = ProjectsProjectIdBoardsRouteImport.update({
+  id: '/boards',
+  path: '/boards',
+  getParentRoute: () => ProjectsProjectIdRoute,
+} as any)
 const ProjectsProjectIdBottlenecksRoute =
   ProjectsProjectIdBottlenecksRouteImport.update({
     id: '/bottlenecks',
@@ -139,6 +145,7 @@ export interface FileRoutesByFullPath {
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
+  '/projects/$projectId/boards': typeof ProjectsProjectIdBoardsRoute
   '/projects/$projectId/bottlenecks': typeof ProjectsProjectIdBottlenecksRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
   '/projects/$projectId/estimates': typeof ProjectsProjectIdEstimatesRoute
@@ -158,6 +165,7 @@ export interface FileRoutesByTo {
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
+  '/projects/$projectId/boards': typeof ProjectsProjectIdBoardsRoute
   '/projects/$projectId/bottlenecks': typeof ProjectsProjectIdBottlenecksRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
   '/projects/$projectId/estimates': typeof ProjectsProjectIdEstimatesRoute
@@ -179,6 +187,7 @@ export interface FileRoutesById {
   '/projects/$projectId/approvals': typeof ProjectsProjectIdApprovalsRoute
   '/projects/$projectId/assistant': typeof ProjectsProjectIdAssistantRoute
   '/projects/$projectId/audit': typeof ProjectsProjectIdAuditRoute
+  '/projects/$projectId/boards': typeof ProjectsProjectIdBoardsRoute
   '/projects/$projectId/bottlenecks': typeof ProjectsProjectIdBottlenecksRoute
   '/projects/$projectId/draft-risks': typeof ProjectsProjectIdDraftRisksRoute
   '/projects/$projectId/estimates': typeof ProjectsProjectIdEstimatesRoute
@@ -201,6 +210,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId/approvals'
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
+    | '/projects/$projectId/boards'
     | '/projects/$projectId/bottlenecks'
     | '/projects/$projectId/draft-risks'
     | '/projects/$projectId/estimates'
@@ -220,6 +230,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId/approvals'
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
+    | '/projects/$projectId/boards'
     | '/projects/$projectId/bottlenecks'
     | '/projects/$projectId/draft-risks'
     | '/projects/$projectId/estimates'
@@ -240,6 +251,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId/approvals'
     | '/projects/$projectId/assistant'
     | '/projects/$projectId/audit'
+    | '/projects/$projectId/boards'
     | '/projects/$projectId/bottlenecks'
     | '/projects/$projectId/draft-risks'
     | '/projects/$projectId/estimates'
@@ -345,6 +357,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProjectsProjectIdAuditRouteImport
       parentRoute: typeof ProjectsProjectIdRoute
     }
+    '/projects/$projectId/boards': {
+      id: '/projects/$projectId/boards'
+      path: '/boards'
+      fullPath: '/projects/$projectId/boards'
+      preLoaderRoute: typeof ProjectsProjectIdBoardsRouteImport
+      parentRoute: typeof ProjectsProjectIdRoute
+    }
     '/projects/$projectId/bottlenecks': {
       id: '/projects/$projectId/bottlenecks'
       path: '/bottlenecks'
@@ -395,6 +414,7 @@ interface ProjectsProjectIdRouteChildren {
   ProjectsProjectIdApprovalsRoute: typeof ProjectsProjectIdApprovalsRoute
   ProjectsProjectIdAssistantRoute: typeof ProjectsProjectIdAssistantRoute
   ProjectsProjectIdAuditRoute: typeof ProjectsProjectIdAuditRoute
+  ProjectsProjectIdBoardsRoute: typeof ProjectsProjectIdBoardsRoute
   ProjectsProjectIdBottlenecksRoute: typeof ProjectsProjectIdBottlenecksRoute
   ProjectsProjectIdDraftRisksRoute: typeof ProjectsProjectIdDraftRisksRoute
   ProjectsProjectIdEstimatesRoute: typeof ProjectsProjectIdEstimatesRoute
@@ -409,6 +429,7 @@ const ProjectsProjectIdRouteChildren: ProjectsProjectIdRouteChildren = {
   ProjectsProjectIdApprovalsRoute: ProjectsProjectIdApprovalsRoute,
   ProjectsProjectIdAssistantRoute: ProjectsProjectIdAssistantRoute,
   ProjectsProjectIdAuditRoute: ProjectsProjectIdAuditRoute,
+  ProjectsProjectIdBoardsRoute: ProjectsProjectIdBoardsRoute,
   ProjectsProjectIdBottlenecksRoute: ProjectsProjectIdBottlenecksRoute,
   ProjectsProjectIdDraftRisksRoute: ProjectsProjectIdDraftRisksRoute,
   ProjectsProjectIdEstimatesRoute: ProjectsProjectIdEstimatesRoute,

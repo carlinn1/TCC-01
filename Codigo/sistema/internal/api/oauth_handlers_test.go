@@ -66,6 +66,10 @@ func TestOAuthGitHubLoginPopulatesUsernameAndNeverLeaksToken(t *testing.T) {
 	if !strings.Contains(startBody.AuthURL, "redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fauth%2Fgithub%2Fcallback") {
 		t.Fatalf("unexpected redirect_uri in auth_url: %s", startBody.AuthURL)
 	}
+	// GF-03a: mode=login MUST NOT request write project scope (least privilege)
+	if strings.Contains(startBody.AuthURL, "project") {
+		t.Fatalf("GF-03a violation: mode=login must not include project scope, got %s", startBody.AuthURL)
+	}
 
 	ex := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/oauth/github/exchange", "", `{"code":"gh-code-1","state":"` + startBody.State + `"}`})
 	if ex.Code != http.StatusOK {
@@ -110,8 +114,14 @@ func TestOAuthConnectBindsToAuthenticatedUserAndRejectsUnverifiedEmail(t *testin
 	_ = json.Unmarshal(regB.Body.Bytes(), &sessB)
 
 	cStart := doJSON(srv, jsonReq{http.MethodGet, "/api/v1/auth/oauth/github/start?mode=connect", sessA.Token, ""})
-	var cStartBody struct{ State string `json:"state"` }
+	var cStartBody struct {
+		AuthURL string `json:"auth_url"`
+		State   string `json:"state"`
+	}
 	_ = json.Unmarshal(cStart.Body.Bytes(), &cStartBody)
+	if !strings.Contains(cStartBody.AuthURL, "scope=read%3Auser+user%3Aemail+repo+project") {
+		t.Fatalf("GF-03a violation: mode=connect must request project scope, got %s", cStartBody.AuthURL)
+	}
 
 	hijack := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/oauth/github/exchange", sessB.Token, `{"code":"gh-code","state":"` + cStartBody.State + `"}`})
 	if hijack.Code != http.StatusForbidden {

@@ -198,10 +198,15 @@ func (s *Server) handleOAuthGitHubStart(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, "failed to sign oauth state")
 		return
 	}
+	// GF-03a: least privilege — request write `project` scope only in mode=connect.
+	scope := "read:user user:email repo"
+	if mode == "connect" {
+		scope = "read:user user:email repo project"
+	}
 	q := url.Values{
 		"client_id":    {s.oauth.GitHubClientID},
 		"redirect_uri": {s.oauth.AppBaseURL + "/auth/github/callback"},
-		"scope":        {"read:user user:email repo"},
+		"scope":        {scope},
 		"state":        {state},
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -293,6 +298,7 @@ func (s *Server) handleOAuthGitHubExchange(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		updated = s.syncGitHubAvatarIfEmpty(r.Context(), updated, ghUser.AvatarURL)
+		s.refreshOwnerIntegrationTokens(r.Context(), st.UserID, ghUser.Login, tokenEnc)
 		writeJSON(w, http.StatusOK, map[string]any{"mode": "connect", "user": updated})
 		return
 	}

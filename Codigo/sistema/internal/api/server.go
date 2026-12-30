@@ -72,6 +72,8 @@ type Server struct {
 	verifier          *auth.Verifier
 	sealer            *crypto.Sealer
 	ghSyncer          *githubsync.Client
+	ghProjects        *githubsync.ProjectsClient
+	boards            *boardsCache
 	autoSync          *autoSyncScheduler
 	llmClient         llm.Client
 	llmCatalog        llm.Catalog
@@ -90,10 +92,11 @@ func NewServer(store *Store, verifier *auth.Verifier) *Server {
 // NewServerWithUsers wires all REST routes with an explicit UserStore (PG16 or Memory).
 func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) *Server {
 	ghCli, _ := githubsync.NewClient("", 0)
+	ghProjCli, _ := githubsync.NewProjectsClient("", 0)
 	sealer := resolveSealer()
 	s := &Server{
 		store: store, users: users, verifier: verifier, sealer: sealer,
-		ghSyncer: ghCli, autoSync: newAutoSyncScheduler(defaultAutoSyncConfig()),
+		ghSyncer: ghCli, ghProjects: ghProjCli, boards: newBoardsCache(), autoSync: newAutoSyncScheduler(defaultAutoSyncConfig()),
 		llmClient: resolveLLMClient(), llmCatalog: llm.NewCatalog(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
 		oauth: OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
 		webhookDeliveries: newWebhookDeliveryTracker(),
@@ -133,6 +136,12 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.Handle("POST /api/v1/projects/{projectID}/github/sync", anyRole(http.HandlerFunc(s.handleSyncGitHub)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/github/sync-status", anyRole(http.HandlerFunc(s.handleGetSyncStatus)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/github/collaborators", anyRole(http.HandlerFunc(s.handleListGitHubCollaborators)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/github/boards", anyRole(http.HandlerFunc(s.handleListBoards)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/github/boards/available", anyRole(http.HandlerFunc(s.handleListAvailableBoards)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/github/boards", anyRole(http.HandlerFunc(s.handleCreateBoard)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/github/boards/link", anyRole(http.HandlerFunc(s.handleLinkBoard)))
+	s.mux.Handle("POST /api/v1/projects/{projectID}/github/boards/{boardID}/items", anyRole(http.HandlerFunc(s.handleAddBoardItem)))
+	s.mux.Handle("PATCH /api/v1/projects/{projectID}/github/boards/{boardID}/items/{itemID}/status", anyRole(http.HandlerFunc(s.handleMoveBoardItem)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/ai/models", anyRole(http.HandlerFunc(s.handleAIModels)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/ai/analyze", anyRole(http.HandlerFunc(s.handleAIAnalyze)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/proposals", anyRole(http.HandlerFunc(s.handleListProposals)))

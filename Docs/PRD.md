@@ -9,7 +9,7 @@
 
 O **Gêmeo Digital Governado** apoia gestores de software no acompanhamento tático de cronogramas (releases, marcos contratuais e épicos multi-equipe) conectando eventos reais de engenharia (GitHub/CI) a um motor estocástico (CPM + PERT-Beta + Monte Carlo + Cópula Gaussiana + CRN) e a uma camada de IA agêntica sob contenção determinística *fail-closed* e aprovação humana explícita.
 
-- **Taxonomia de Kritzinger:** A sincronização automatizada GitHub/CI → modelo virtual corresponde a uma **Sombra Digital**. A aprovação humana altera exclusivamente a **linha de base virtual**, sem escrita automática no repositório de código.
+- **Taxonomia de Kritzinger:** A sincronização automatizada GitHub/CI → modelo virtual corresponde a uma **Sombra Digital**. A aprovação humana altera exclusivamente a **linha de base virtual**, sem escrita automática no repositório de código. A operação manual de quadros **GitHub Projects v2** (`/projects/$projectId/boards`, Issue `#19`) é uma ação **estritamente humana** (zero escrita automática por IA ou simulador).
 - **Alimentação de Estimativas:** As estimativas de três pontos $(t_o, t_m, t_p)$ são informadas por **opinião de especialista** (ou regra empírica causal em 2 níveis no *backtesting*). A IA apenas **sugere** ajustes (Categoria 2), efetivados somente após aprovação do gerente.
 
 ---

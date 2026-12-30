@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Activity, AlertTriangle, Boxes, Calculator, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Flag, Github, Link2, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sparkles, Sun, User, Users, X } from "lucide-react";
+import { Activity, AlertTriangle, Boxes, Calculator, ChevronRight, CircleGauge, ClipboardCheck, FileClock, Flag, Github, Kanban, Link2, LogOut, Menu, Moon, RotateCcw, ShieldCheck, Sparkles, Sun, User, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { Logo, LogoMark } from "@/components/logo";
 import { RoleBadge } from "@/components/common";
@@ -186,6 +186,9 @@ function ProjectNavigation({ projectId, onNavigate }: { projectId: string; onNav
       <div className="mt-4 mb-1 px-3 text-[9px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Fluxo GitHub</div>
       <Link to="/projects/$projectId/activity" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
         <Activity className="h-4 w-4" />Atividade
+      </Link>
+      <Link to="/projects/$projectId/boards" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
+        <Kanban className="h-4 w-4" />Quadros
       </Link>
       <Link to="/projects/$projectId/estimates" params={{ projectId }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
         <Calculator className="h-4 w-4" />Estimativas

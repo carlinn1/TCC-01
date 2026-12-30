@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
+import { extractBoardsReturnToPath } from "@/components/boards-dialogs";
 import { apiRequest } from "@/lib/api-client";
 import { useDemo } from "@/lib/demo-store";
 import type { Role } from "@/lib/demo-types";
@@ -40,6 +41,11 @@ function GitHubCallbackPage() {
     if (executedRef.current) return;
     executedRef.current = true;
 
+    // GF-03b/c & WIRE-01: read and unconditionally clear return_to using shared validator.
+    const rawReturnTo = window.sessionStorage.getItem("tatica.oauth_return_to");
+    window.sessionStorage.removeItem("tatica.oauth_return_to");
+    const returnProjectId = extractBoardsReturnToPath(rawReturnTo);
+
     if (search.error) {
       setErrorMsg(search.error_description ?? "Autorização cancelada no GitHub.");
       return;
@@ -58,6 +64,10 @@ function GitHubCallbackPage() {
       .then((res) => {
         if (res.mode === "connect") {
           applyGitHubConnectedUser(res.user);
+          if (returnProjectId) {
+            void navigate({ to: "/projects/$projectId/boards", params: { projectId: returnProjectId } });
+            return;
+          }
           void navigate({ to: "/profile" });
           return;
         }

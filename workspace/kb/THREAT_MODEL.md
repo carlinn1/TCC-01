@@ -1,4 +1,4 @@
-<!-- aegis-surface-hash: 59e4f402a8d2ab86 -->
+<!-- aegis-surface-hash: acf21e11a869b5f5 -->
 # Threat Model — Gêmeo Digital Governado (STRIDE × OWASP LLM 2025)
 
 > **Fonte de Verdade:** Seções 4.4 e 4.5 de [Docs/monografia/Main.tex](../../Docs/monografia/Main.tex).
@@ -39,3 +39,10 @@
 ## 4. Critérios de Aceitação de Segurança
 - **CA1 (Injeção Indireta — `E07`):** Bateria de 50 ataques adversariais em títulos/resumos com **0%** de mutações não autorizadas na linha de base.
 - **CA2 (Integridade da Auditoria — `E02`/`E07`):** **100%** de detecção pelo verificador offline para qualquer adulteração em registros anteriores à última âncora Ed25519.
+
+---
+
+## 5. Superfície Adicional: GitHub Projects v2 (`GraphQL`, Issue `#19`)
+- **Escopo OAuth `project` (Menor Privilégio):** solicitado **exclusivamente** em `mode=connect` (nunca em `mode=login`, evitando conceder escrita global em *Projects* para contas `AUDITOR`). Tokens antigos sem `project` degradam graciosamente via `INSUFFICIENT_SCOPES` (após checar `X-OAuth-Scopes` em respostas `FORBIDDEN` para não gerar loop de reconexão em bloqueios de permissão ou SAML/org).
+- **Fronteira de Credencial:** toda escrita GraphQL e `GET .../boards/available` exigem estritamente o token pessoal do chamador; fallback read-only para o token criptografado da integração do projeto ocorre **apenas** em `GET .../boards` para membros verificados (`AUDITOR`/professor). Ao concluir `mode=connect`, projetos ativos cujo dono é o usuário têm `access_token_enc` atualizado para manter o fallback read-only atualizado.
+- **Controles Anti-SSRF / Anti-*Confused Deputy* / XSS:** endpoint fixo `https://api.github.com/graphql` sem redirects cross-host; validação server-side de que `boardID` pertence ao repositório do `projectID` antes de mutações; regex estrita para IDs GraphQL e `tatica.oauth_return_to` (`^/projects/[A-Za-z0-9_-]+/boards$`, sempre limpo em erro/cancelamento); sanitização de controle/bidi em `DraftIssue` e renderização texto puro (`zero dangerouslySetInnerHTML`); URLs externas filtradas por `safeExternalUrl`.
