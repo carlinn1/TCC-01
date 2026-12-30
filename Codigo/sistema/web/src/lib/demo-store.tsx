@@ -274,8 +274,10 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const requirePermission = (permission: Permission, projectId?: string) => {
-    const projectRole = projectId ? state.projects.find((p) => p.id === projectId)?.userRole : undefined;
-    const effectiveRole = projectRole ?? session?.role ?? null;
+    // Fail-closed: when projectId is specified, never fall back to global session.role (GF-07).
+    const effectiveRole = projectId
+      ? state.projects.find((p) => p.id === projectId)?.userRole ?? null
+      : session?.role ?? null;
     if (!session || !can(effectiveRole, permission)) {
       throw new ApiError(403, "Esta ação exige um papel com permissão para essa operação.");
     }
@@ -742,8 +744,9 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       const proposal = state.proposals.find((item) => item.id === proposalId);
       const project = proposal ? state.projects.find((item) => item.id === proposal.projectId) : null;
       if (!proposal || !project || !session) throw new ApiError(404, "Proposta não encontrada.");
-      const effectiveRole = project.userRole ?? session.role;
       requirePermission("APPROVE_PROPOSALS", project.id);
+      const effectiveRole = project.userRole;
+      if (!effectiveRole) throw new ApiError(403, "Esta ação exige um papel com permissão para essa operação.");
       const reason = approvalBlockReason(
         proposal,
         project.stateVersion,
@@ -794,9 +797,9 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       });
     },
     rejectProposal: (proposalId) => {
-      requirePermission("APPROVE_PROPOSALS");
       const proposal = state.proposals.find((item) => item.id === proposalId);
       if (!proposal || !session) throw new ApiError(404, "Proposta não encontrada.");
+      requirePermission("APPROVE_PROPOSALS", proposal.projectId);
       if (proposal.status === "APPROVED" || proposal.status === "REJECTED") {
         throw new ApiError(400, "Esta proposta já foi decidida.");
       }
@@ -812,9 +815,9 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       }));
     },
     promoteDraft: (draftId) => {
-      requirePermission("PROMOTE_RISKS");
       const draft = state.draftRisks.find((item) => item.id === draftId);
       if (!draft || draft.status !== "ACTIVE") throw new ApiError(404, "Rascunho ativo não encontrado.");
+      requirePermission("PROMOTE_RISKS", draft.projectId);
       const project = state.projects.find((item) => item.id === draft.projectId);
       if (!project) throw new ApiError(404, "Projeto não encontrado.");
       if (isDraftExpired(draft.createdStateVersion, project.stateVersion, draft.expiresAt)) throw new ApiError(400, "Este rascunho expirou e não pode ser promovido.");
@@ -835,7 +838,9 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       }));
     },
     discardDraft: (draftId) => {
-      requirePermission("PROMOTE_RISKS");
+      const draft = state.draftRisks.find((item) => item.id === draftId);
+      if (!draft) throw new ApiError(404, "Rascunho não encontrado.");
+      requirePermission("PROMOTE_RISKS", draft.projectId);
       setState((current) => ({
         ...current,
         draftRisks: current.draftRisks.map((item) => item.id === draftId ? { ...item, status: "DISCARDED" } : item),

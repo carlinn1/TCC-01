@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ApiError, apiRequest, isMockMode } from "@/lib/api-client";
 import { useDemo } from "@/lib/demo-store";
+import { safeExternalUrl } from "@/lib/security-headers";
 
 export const Route = createFileRoute("/projects/$projectId/activity")({
   component: ActivityPage,
@@ -42,9 +43,9 @@ function TypeIcon({ type }: { type: string }) {
 
 function ActivityPage() {
   const { projectId } = Route.useParams();
-  const { state, session } = useDemo();
+  const { state } = useDemo();
   const project = state.projects.find((item) => item.id === projectId);
-  const canManualSync = (project?.userRole ?? session?.role) === "MANAGER";
+  const canManualSync = project?.userRole === "MANAGER";
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [query, setQuery] = useState("");
@@ -202,11 +203,14 @@ function ActivityPage() {
                       <Eye className="h-3 w-3" /> Ler
                     </Button>
                   )}
-                  {item.html_url && (
-                    <a href={item.html_url} target="_blank" rel="noreferrer" className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] text-muted-foreground hover:text-foreground">
-                      GitHub <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
+                  {(() => {
+                    const safeUrl = safeExternalUrl(item.html_url);
+                    return safeUrl ? (
+                      <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] text-muted-foreground hover:text-foreground">
+                        GitHub <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : null;
+                  })()}
                 </div>
               </div>
             ))}

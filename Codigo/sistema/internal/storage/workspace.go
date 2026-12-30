@@ -224,6 +224,12 @@ func (r *PostgresRepository) ListAuditAnchors(ctx context.Context, projectID str
 	return out, ignoreNoRows(rows.Err())
 }
 
+// InsertProject inserts a new project row without overwriting existing IDs (prevents project takeover).
+func (r *PostgresRepository) InsertProject(ctx context.Context, p domain.Project) error {
+	_, err := r.db.ExecContext(ctx, sqlInsertProject, p.ID, p.Name, p.TargetDays, p.StateVersion, p.BaselineVersion, p.CRev, p.Lambda)
+	return err
+}
+
 // UpsertProject persists a project row in PostgreSQL 16.
 func (r *PostgresRepository) UpsertProject(ctx context.Context, p domain.Project) error {
 	_, err := r.db.ExecContext(ctx, sqlUpsertProject, p.ID, p.Name, p.TargetDays, p.StateVersion, p.BaselineVersion, p.CRev, p.Lambda)

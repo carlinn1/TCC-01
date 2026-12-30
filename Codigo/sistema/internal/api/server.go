@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/carlinn1/tcc-sistema/internal/audit"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
@@ -180,12 +184,58 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+type projectCreator interface {
+	InsertProject(ctx context.Context, p domain.Project) error
+}
+
+func isDuplicateKeyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, storage.ErrConflict) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "23505") || strings.Contains(msg, "duplicate key")
+}
+
+// requireProjectRole enforces strict project-scoped membership and role (no global fallback, fail-closed).
+func (s *Server) requireProjectRole(w http.ResponseWriter, r *http.Request, projectID string, allowed ...auth.Role) (auth.Claims, bool) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "authentication required")
+		return auth.Claims{}, false
+	}
+	memberRole, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub)
+	if err != nil {
+		writeErr(w, http.StatusForbidden, "not a member of this project")
+		return auth.Claims{}, false
+	}
+	if len(allowed) > 0 {
+		for _, role := range allowed {
+			if memberRole == role {
+				return claims, true
+			}
+		}
+		writeErr(w, http.StatusForbidden, "insufficient role on this project")
+		return auth.Claims{}, false
+	}
+	return claims, true
+}
+
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
 	var p domain.Project
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
+	}
+	if strings.TrimSpace(p.ID) == "" {
+		p.ID = newUUIDv4()
 	}
 	if p.CRev == 0 {
 		p.CRev = domain.DefaultCRev
@@ -199,12 +249,42 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	p.StateVersion = 1
 	p.BaselineVersion = 1
+
+	// Atomic existence guard in memory (prevents project takeover, GF-01).
 	s.store.mu.Lock()
+	if _, exists := s.store.projects[p.ID]; exists {
+		s.store.mu.Unlock()
+		writeErr(w, http.StatusConflict, "project id already exists")
+		return
+	}
+	// Reserve slot only after PG insert succeeds (or immediately when in-memory).
+	s.store.mu.Unlock()
+
+	if s.pg != nil {
+		pc, ok := s.pg.(projectCreator)
+		if !ok {
+			writeErr(w, http.StatusInternalServerError, "project store does not support atomic insert")
+			return
+		}
+		if err := pc.InsertProject(r.Context(), p); err != nil {
+			if isDuplicateKeyErr(err) {
+				writeErr(w, http.StatusConflict, "project id already exists")
+				return
+			}
+			writeErr(w, http.StatusInternalServerError, "failed to persist project")
+			return
+		}
+	}
+
+	s.store.mu.Lock()
+	if _, exists := s.store.projects[p.ID]; exists {
+		s.store.mu.Unlock()
+		writeErr(w, http.StatusConflict, "project id already exists")
+		return
+	}
 	s.store.projects[p.ID] = p
 	s.store.mu.Unlock()
-	if s.pg != nil {
-		_ = s.pg.UpsertProject(r.Context(), p)
-	}
+
 	// GF-01: auto-register creator as MANAGER in project_members
 	if claims, ok := auth.ClaimsFromContext(r.Context()); ok && s.users != nil {
 		_ = s.users.UpsertProjectMember(r.Context(), storage.ProjectMember{
@@ -216,6 +296,9 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
+	if _, ok := s.requireProjectRole(w, r, projectID, auth.RoleManager, auth.RoleDeveloper); !ok {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
 	var t domain.Task
 	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
@@ -244,14 +327,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAddDependency(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
-	claims, _ := auth.ClaimsFromContext(r.Context())
-	if memberRole, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err == nil {
-		if memberRole != auth.RoleManager {
-			writeErr(w, http.StatusForbidden, "manager role required on this project")
-			return
-		}
-	} else if claims.Role != auth.RoleManager {
-		writeErr(w, http.StatusForbidden, "manager role required")
+	if _, ok := s.requireProjectRole(w, r, projectID, auth.RoleManager); !ok {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
@@ -266,14 +342,42 @@ func (s *Server) handleAddDependency(w http.ResponseWriter, r *http.Request) {
 	}
 	dep.ProjectID = projectID
 
+	// Fetch PG16 tasks outside s.store.mu so network I/O never holds the global store lock.
+	var pgTasks []domain.Task
+	if s.pg != nil {
+		if rows, err := s.pg.ListTasks(r.Context(), projectID); err == nil {
+			pgTasks = rows
+		}
+	}
+
 	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
+	taskByID := make(map[string]domain.Task, len(s.store.tasks[projectID])+len(pgTasks))
+	for _, t := range s.store.tasks[projectID] {
+		taskByID[t.ID] = t
+	}
+	for _, t := range pgTasks {
+		taskByID[t.ID] = t
+	}
+	tasks := make([]domain.Task, 0, len(taskByID))
+	for _, t := range taskByID {
+		tasks = append(tasks, t)
+	}
+	pred, hasPred := taskByID[dep.PredID]
+	succ, hasSucc := taskByID[dep.SuccID]
+	if !hasPred || pred.ProjectID != projectID || !hasSucc || succ.ProjectID != projectID {
+		s.store.mu.Unlock()
+		writeErr(w, http.StatusNotFound, "predecessor or successor task not found in this project")
+		return
+	}
 	candidate := append(append([]domain.Dependency(nil), s.store.deps[projectID]...), dep)
-	if err := domain.ValidateDAG(projectID, s.store.tasks[projectID], candidate); err != nil {
+	if err := domain.ValidateDAG(projectID, tasks, candidate); err != nil {
+		s.store.mu.Unlock()
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	s.store.deps[projectID] = candidate
+	s.store.mu.Unlock()
+
 	if s.pg != nil {
 		_ = s.pg.AddDependency(r.Context(), dep)
 	}
@@ -282,14 +386,15 @@ func (s *Server) handleAddDependency(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
+	if _, ok := s.requireProjectRole(w, r, projectID); !ok {
+		return
+	}
 	limit, offset, ok := parsePagination(r)
 	if !ok {
 		http.Error(w, "invalid pagination parameters", http.StatusBadRequest)
 		return
 	}
-	if s.isProjectMember(r, projectID) {
-		s.touchProjectSync(r, projectID)
-	}
+	s.touchProjectSync(r, projectID)
 	var all []domain.Task
 	if s.pg != nil {
 		if rows, err := s.pg.ListTasks(r.Context(), projectID); err == nil {
@@ -335,7 +440,10 @@ func parsePagination(r *http.Request) (int, int, bool) {
 
 func (s *Server) handleRunSimulation(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
-	claims, _ := auth.ClaimsFromContext(r.Context())
+	claims, ok := s.requireProjectRole(w, r, projectID, auth.RoleManager, auth.RoleDeveloper)
+	if !ok {
+		return
+	}
 	s.store.mu.RLock()
 	proj, ok := s.store.projects[projectID]
 	tasks := append([]domain.Task(nil), s.store.tasks[projectID]...)

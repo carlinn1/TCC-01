@@ -7,6 +7,7 @@ import { EmptyState, PageHeader } from "@/components/common";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { apiRequest, isMockMode } from "@/lib/api-client";
+import { safeExternalUrl } from "@/lib/security-headers";
 import { useDemo } from "@/lib/demo-store";
 
 export const Route = createFileRoute("/projects/$projectId/unlinked")({
@@ -106,7 +107,10 @@ function UnlinkedPage() {
                         </div>
                       )}
                       <Button type="button" variant="ghost" size="icon-sm" aria-label="Ler conteúdo" title="Ler dentro do Tática" onClick={() => setActiveTarget({ type: "PR", ref: String(pr.number), title: `PR #${pr.number} ${pr.title}` })}><Eye className="h-3.5 w-3.5" /></Button>
-                      {pr.html_url && <a href={pr.html_url} target="_blank" rel="noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a>}
+                      {(() => {
+                        const safeUrl = safeExternalUrl(pr.html_url);
+                        return safeUrl ? <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a> : null;
+                      })()}
                     </div>
                   );
                 })}
@@ -140,7 +144,10 @@ function UnlinkedPage() {
                         </div>
                       )}
                       <Button type="button" variant="ghost" size="icon-sm" aria-label="Ler commit" title="Ler dentro do Tática" onClick={() => setActiveTarget({ type: "COMMIT", ref: cm.sha, title: cm.message_sanitized })}><Eye className="h-3.5 w-3.5" /></Button>
-                      {cm.html_url && <a href={cm.html_url} target="_blank" rel="noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a>}
+                      {(() => {
+                        const safeUrl = safeExternalUrl(cm.html_url);
+                        return safeUrl ? <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a> : null;
+                      })()}
                     </div>
                   );
                 })}

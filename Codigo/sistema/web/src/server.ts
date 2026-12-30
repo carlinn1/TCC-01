@@ -2,6 +2,7 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import { applySecurityHeaders, generateCspNonce } from "./lib/security-headers";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -47,18 +48,60 @@ function isH3SwallowedErrorBody(body: string): boolean {
 // Hosting compresses every response at the edge. Never compress a body (gzip, brotli,
 // CompressionStream) or set content-encoding here or in a server route: the body gets encoded
 // twice and renders garbled.
+function resolveApiBaseUrl(): string | undefined {
+  const fromEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.["VITE_API_BASE_URL"];
+  return fromEnv ?? (import.meta.env["VITE_API_BASE_URL"] as string | undefined);
+}
+
+function injectScriptNonce(html: string, nonce: string): string {
+  return html.replace(/<script(?=\s|>)([^>]*)>/gi, (match, attrs: string) => {
+    if (/\bnonce\s*=/i.test(attrs) || /\bsrc\s*=/i.test(attrs)) {
+      return match;
+    }
+    return `<script nonce="${nonce}"${attrs}>`;
+  });
+}
+
+async function finalizeHtmlSecurity(response: Response): Promise<Response> {
+  const contentType = response.headers.get("content-type") ?? "";
+  const apiBaseUrl = resolveApiBaseUrl();
+  if (!contentType.includes("text/html")) {
+    return applySecurityHeaders(response, undefined, apiBaseUrl);
+  }
+  if (response.headers.has("Content-Security-Policy")) {
+    return applySecurityHeaders(response, undefined, apiBaseUrl);
+  }
+  const nonce = generateCspNonce();
+  const html = await response.text();
+  const noncedHtml = injectScriptNonce(html, nonce);
+  const headers = new Headers(response.headers);
+  // HTML grew after inserting nonce attributes; drop stale content-length to prevent truncation.
+  headers.delete("content-length");
+  const noncedResponse = new Response(noncedHtml, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+  return applySecurityHeaders(noncedResponse, nonce, apiBaseUrl);
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
+      const normalized = await normalizeCatastrophicSsrResponse(response);
+      return await finalizeHtmlSecurity(normalized);
     } catch (error) {
       console.error(error);
-      return new Response(renderErrorPage(), {
-        status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
+      return applySecurityHeaders(
+        new Response(renderErrorPage(), {
+          status: 500,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+        undefined,
+        resolveApiBaseUrl(),
+      );
     }
   },
 };

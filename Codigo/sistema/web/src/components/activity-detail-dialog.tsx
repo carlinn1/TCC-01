@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { CheckSquare, ExternalLink, FileCode2, GitCommit, GitPullRequest, MessageSquare, PlayCircle, Square, Tag } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { apiRequest } from "@/lib/api-client";
+import { safeExternalUrl } from "@/lib/security-headers";
 
 export interface ActivityDetailTarget {
   type: "ISSUE" | "PR" | "COMMIT" | "CI";
@@ -249,11 +250,14 @@ export function ActivityDetailDialog({
             {detail?.author_login && <span className="font-mono text-foreground/80">@{detail.author_login}</span>}
             {detail?.merged_by && <span className="font-mono">merge por @{detail.merged_by}</span>}
             {detail?.created_at && <span>{new Date(detail.created_at).toLocaleString("pt-BR")}</span>}
-            {detail?.html_url && /^https?:\/\//i.test(detail.html_url) && (
-              <a href={detail.html_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
-                Abrir no GitHub <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
+            {(() => {
+              const safeUrl = safeExternalUrl(detail?.html_url);
+              return safeUrl ? (
+                <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+                  Abrir no GitHub <ExternalLink className="h-3 w-3" />
+                </a>
+              ) : null;
+            })()}
           </DialogDescription>
         </DialogHeader>
 
