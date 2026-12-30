@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
@@ -76,8 +77,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	name := strings.TrimSpace(req.Name)
-	if len([]rune(name)) < 1 || len([]rune(name)) > 120 {
+	name := auth.SanitizeDisplayName(req.Name, 0)
+	if utf8.RuneCountInString(name) < 1 || utf8.RuneCountInString(name) > 120 {
 		writeErr(w, http.StatusBadRequest, "name must have 1..120 characters")
 		return
 	}
@@ -178,9 +179,13 @@ func (s *Server) applyProfileUpdate(ctx context.Context, userID string, req prof
 			return storage.UserRecord{}, status, msg
 		}
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		name = existing.Name
+	name := existing.Name
+	if req.Name != "" {
+		clean := auth.SanitizeDisplayName(req.Name, 0)
+		if clean == "" || utf8.RuneCountInString(clean) > 120 {
+			return storage.UserRecord{}, http.StatusBadRequest, "name must have 1..120 valid characters"
+		}
+		name = clean
 	}
 	updated, err := s.users.UpdateUserProfile(ctx, storage.ProfileUpdate{
 		UserID: userID, Name: name, AvatarDataURL: req.AvatarDataURL, GitHubUsername: ghUser,
@@ -189,6 +194,66 @@ func (s *Server) applyProfileUpdate(ctx context.Context, userID string, req prof
 		return storage.UserRecord{}, http.StatusInternalServerError, "failed to update profile"
 	}
 	return updated, http.StatusOK, ""
+}
+
+const syncGitHubNameCooldown = 3 * time.Second
+
+func (s *Server) allowSyncGitHubName(userID string) bool {
+	s.syncNameMu.Lock()
+	defer s.syncNameMu.Unlock()
+	now := time.Now()
+	if last, ok := s.syncNameLast[userID]; ok && now.Sub(last) < syncGitHubNameCooldown {
+		return false
+	}
+	s.syncNameLast[userID] = now
+	return true
+}
+
+func (s *Server) handleSyncGitHubName(w http.ResponseWriter, r *http.Request) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	user, err := s.users.GetUserByID(r.Context(), claims.Sub)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "user not found")
+		return
+	}
+	if !user.GitHubConnected || user.GitHubTokenEnc == "" {
+		writeErr(w, http.StatusBadRequest, "conecte sua conta GitHub antes de sincronizar o nome")
+		return
+	}
+	if !s.allowSyncGitHubName(user.ID) {
+		writeErr(w, http.StatusTooManyRequests, "aguarde alguns segundos antes de sincronizar o nome novamente")
+		return
+	}
+	token, err := s.sealer.Decrypt(user.GitHubTokenEnc)
+	if err != nil || strings.TrimSpace(token) == "" {
+		writeErr(w, http.StatusUnauthorized, "sua conexão com o GitHub expirou ou ficou inválida. Reconecte sua conta no Perfil")
+		return
+	}
+	ghUser, err := s.fetchGitHubProfile(r.Context(), token)
+	if errors.Is(err, errGitHubTokenUnauthorized) {
+		writeErr(w, http.StatusUnauthorized, "sua conexão com o GitHub expirou ou foi revogada. Reconecte sua conta no Perfil")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "não foi possível consultar seu perfil no GitHub")
+		return
+	}
+	if ghUser.RawName == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "seu perfil público no GitHub não possui um nome configurado")
+		return
+	}
+	updated, err := s.users.UpdateUserProfile(r.Context(), storage.ProfileUpdate{
+		UserID: user.ID, Name: ghUser.RawName, AvatarDataURL: nil, GitHubUsername: user.GitHubUsername,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to update profile")
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) rotatePassword(ctx context.Context, user storage.UserRecord, current, next string) (int, string) {

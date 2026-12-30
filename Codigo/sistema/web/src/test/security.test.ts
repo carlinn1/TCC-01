@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applySecurityHeaders, buildCspHeader, generateCspNonce, safeExternalUrl } from "@/lib/security-headers";
 import { renderErrorPage } from "@/lib/error-page";
@@ -49,5 +51,11 @@ describe("security-headers and safeExternalUrl (RNF04)", () => {
     expect(html).not.toMatch(/onclick\s*=/i);
     expect(html).not.toMatch(/<style[\s>]/i);
     expect(html).toContain('href=""');
+  });
+
+  it("avoids inline style attributes in milestones route (BDD-06 CSP)", () => {
+    const src = readFileSync(resolve(__dirname, "../routes/projects/$projectId/milestones.tsx"), "utf8");
+    expect(src).not.toContain("style={{");
+    expect(src).toContain('role="progressbar"');
   });
 });

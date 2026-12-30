@@ -146,12 +146,13 @@
 
 @layer base {
   * { border-color: var(--color-border); }
-  html { scroll-behavior: smooth; }
+  html { scroll-behavior: smooth; overflow-x: clip; }
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    overflow-x: clip;
   }
   ::selection { background: color-mix(in oklch, var(--primary) 25%, transparent); }
   button, a, input, textarea, [role="button"] { -webkit-tap-highlight-color: transparent; }

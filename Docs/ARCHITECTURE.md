@@ -99,3 +99,9 @@ Codigo/sistema/
 ├── experiments/                # Pipelines experimentais Python (dim2_synthetic_regimes.py, dim5_llm_benchmark.py)
 └── web/                        # Interface Tática (React 19 / TanStack Start, zero mocks) + Dockerfile multi-stage
 ```
+
+## 5. Contrato de Perfil & Backfill OAuth (Issue `#20`)
+- **`auth.SanitizeDisplayName(raw, maxRunes)`:** remove controles ASCII (`< 0x20`, `0x7f`) e caracteres de formato/bidi Unicode (`unicode.Cf`), aplica `strings.TrimSpace` e mede comprimento em runes (`utf8.RuneCountInString`).
+- **`fetchGitHubProfile` / `fetchGoogleUserInfo`:** retornam `RawName` (sanitizado, sem fallback) separado de `Name` (com fallback para `login`/`email`), permitindo que `shouldBackfillDisplayName(currentName, login, email)` preencha `users.name` apenas quando vazio ou igual a `login`, `"@login"` ou prefixo local do e-mail (antes de `syncGitHubAvatarIfEmpty` em `mode=connect`), sem jamais sobrescrever nomes personalizados.
+- **`POST /api/v1/users/me/sync-github-name`:** lê exclusivamente `claims.Sub`, valida `GitHubConnected && GitHubTokenEnc != ""`, decripta via `AES-256-GCM`, consulta `/user` no cliente HTTP hardened (`s.oauthHTTPClient()`), trata `401` do GitHub como `401` amigável orientando reconexão e retorna `422` quando `RawName` estiver vazio no GitHub.
+- **Zero migração SQL:** `users.name` já existe nas 19 tabelas do PostgreSQL 16 e `GET /api/v1/auth/me` consulta o registro fresco diretamente no repositório.

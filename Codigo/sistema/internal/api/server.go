@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -80,6 +81,8 @@ type Server struct {
 	aiLimiter         *llm.RateLimiter
 	oauth             OAuthConfig
 	oauthNonces       *oauthNonceTracker
+	syncNameMu        sync.Mutex
+	syncNameLast      map[string]time.Time
 	webhookDeliveries *webhookDeliveryTracker
 	mux               *http.ServeMux
 }
@@ -99,6 +102,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 		ghSyncer: ghCli, ghProjects: ghProjCli, boards: newBoardsCache(), autoSync: newAutoSyncScheduler(defaultAutoSyncConfig()),
 		llmClient: resolveLLMClient(), llmCatalog: llm.NewCatalog(), aiLimiter: llm.NewRateLimiter(llm.MaxCallsPerMinute, nil),
 		oauth: OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
+		syncNameLast:      make(map[string]time.Time),
 		webhookDeliveries: newWebhookDeliveryTracker(),
 		mux:               http.NewServeMux(),
 	}
@@ -115,6 +119,7 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 	s.mux.HandleFunc("POST /api/v1/auth/oauth/google/exchange", s.handleOAuthGoogleExchange)
 	s.mux.Handle("GET /api/v1/auth/me", anyRole(http.HandlerFunc(s.handleGetMe)))
 	s.mux.Handle("PATCH /api/v1/users/me", anyRole(http.HandlerFunc(s.handleUpdateMe)))
+	s.mux.Handle("POST /api/v1/users/me/sync-github-name", anyRole(http.HandlerFunc(s.handleSyncGitHubName)))
 
 	s.mux.HandleFunc("POST /api/v1/webhooks/github/{projectID}", s.handleGitHubWebhook)
 	s.mux.Handle("GET /api/v1/github/repositories", anyRole(http.HandlerFunc(s.handleListUserGitHubRepos)))

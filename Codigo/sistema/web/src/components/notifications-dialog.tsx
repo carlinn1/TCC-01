@@ -116,8 +116,8 @@ export function NotificationsBell({ proposalCount = 0, projectId }: { proposalCo
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="w-[calc(100%-2rem)] rounded-xl sm:max-w-lg">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl p-5 sm:max-w-lg sm:p-6">
+          <DialogHeader className="min-w-0 shrink-0 pr-12 text-left">
             <DialogTitle className="flex items-center gap-2 text-base">
               <Bell className="h-4 w-4 text-primary" />
               Notificações e convites
@@ -127,7 +127,7 @@ export function NotificationsBell({ proposalCount = 0, projectId }: { proposalCo
             </DialogDescription>
           </DialogHeader>
 
-          <div className="max-h-[60vh] space-y-2.5 overflow-y-auto pr-1">
+          <div className="min-h-0 min-w-0 flex-1 space-y-2.5 overflow-y-auto overflow-x-hidden pr-1">
             {projectId && proposalCount > 0 && (
               <Link
                 to="/projects/$projectId/approvals"

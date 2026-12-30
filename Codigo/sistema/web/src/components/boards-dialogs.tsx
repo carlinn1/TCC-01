@@ -198,7 +198,7 @@ export function CreateBoardDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100vw-2rem)] max-w-md max-h-[90vh] flex flex-col overflow-hidden p-5 sm:p-6">
-        <DialogHeader className="min-w-0 shrink-0 pr-6">
+        <DialogHeader className="min-w-0 shrink-0 pr-12">
           <DialogTitle className="flex items-center gap-2">
             <Kanban className="h-4 w-4 shrink-0 text-primary" />
             Criar quadro no GitHub Projects
@@ -243,6 +243,7 @@ export function CreateBoardDialog({
                 placeholder="Ex.: Sprint 01 · Entrega MVP"
                 maxLength={120}
                 required
+                className="text-base sm:text-sm"
               />
             </div>
             <DialogFooter>
@@ -323,7 +324,7 @@ export function LinkBoardDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100vw-2rem)] max-w-lg max-h-[90vh] flex flex-col overflow-hidden p-5 sm:p-6">
-        <DialogHeader className="min-w-0 shrink-0 pr-6">
+        <DialogHeader className="min-w-0 shrink-0 pr-12">
           <DialogTitle className="flex items-center gap-2">
             <Link2 className="h-4 w-4 shrink-0 text-primary" />
             Vincular quadro existente
@@ -560,7 +561,7 @@ export function AddBoardItemDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100vw-2rem)] max-w-xl max-h-[90vh] flex flex-col overflow-hidden p-5 sm:p-6">
-        <DialogHeader className="min-w-0 shrink-0 pr-6">
+        <DialogHeader className="min-w-0 shrink-0 pr-12">
           <DialogTitle className="flex items-center gap-2">
             <Plus className="h-4 w-4 shrink-0 text-primary" />
             Adicionar item ao quadro
@@ -596,7 +597,7 @@ export function AddBoardItemDialog({
                     value={pickerQuery}
                     onChange={(e) => setPickerQuery(e.target.value)}
                     placeholder="Buscar issues ou PRs sincronizadas…"
-                    className="h-8 w-full min-w-0 pl-8 text-xs"
+                    className="h-10 w-full min-w-0 pl-8 text-base sm:h-8 sm:text-xs"
                   />
                 </div>
                 <div className="max-h-48 w-full min-w-0 space-y-1.5 overflow-y-auto overflow-x-hidden rounded-lg border bg-background/50 p-2">
@@ -641,7 +642,7 @@ export function AddBoardItemDialog({
                       setSelectedCandidate(null);
                     }}
                     placeholder="Ex.: 42"
-                    className="h-8 w-full min-w-0 text-xs"
+                    className="h-10 w-full min-w-0 text-base sm:h-8 sm:text-xs"
                   />
                 </div>
               </div>
@@ -649,11 +650,11 @@ export function AddBoardItemDialog({
               <div className="min-w-0 w-full space-y-4">
                 <div className="min-w-0 w-full space-y-2">
                   <Label htmlFor="board-draft-title">Título</Label>
-                  <Input id="board-draft-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="Ex.: Revisar documentação de deploy" required className="w-full min-w-0" />
+                  <Input id="board-draft-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="Ex.: Revisar documentação de deploy" required className="w-full min-w-0 text-base sm:text-sm" />
                 </div>
                 <div className="min-w-0 w-full space-y-2">
                   <Label htmlFor="board-draft-body">Descrição (opcional)</Label>
-                  <Textarea id="board-draft-body" value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} rows={3} placeholder="Notas curtas exibidas em texto puro." className="w-full min-w-0" />
+                  <Textarea id="board-draft-body" value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} rows={3} placeholder="Notas curtas exibidas em texto puro." className="w-full min-w-0 text-base sm:text-sm" />
                 </div>
               </div>
             )}
@@ -662,7 +663,7 @@ export function AddBoardItemDialog({
               <div className="min-w-0 w-full space-y-2">
                 <Label htmlFor="board-item-col">Coluna inicial</Label>
                 <Select value={optionId} onValueChange={setOptionId}>
-                  <SelectTrigger id="board-item-col" className="w-full min-w-0 bg-background text-xs">
+                  <SelectTrigger id="board-item-col" className="h-10 w-full min-w-0 bg-background text-base sm:h-9 sm:text-xs">
                     <SelectValue placeholder="Selecione uma coluna" />
                   </SelectTrigger>
                   <SelectContent>

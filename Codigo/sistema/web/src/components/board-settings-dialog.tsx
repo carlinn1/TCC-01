@@ -194,7 +194,7 @@ export function BoardSettingsDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100vw-2rem)] max-w-lg max-h-[90vh] flex flex-col overflow-hidden p-5 sm:p-6">
-        <DialogHeader className="min-w-0 shrink-0 pr-6">
+        <DialogHeader className="min-w-0 shrink-0 pr-12">
           <DialogTitle className="flex items-center gap-2">
             <Settings className="h-4 w-4 shrink-0 text-primary" /> Configurar quadro
           </DialogTitle>
@@ -216,11 +216,11 @@ export function BoardSettingsDialog({
             <form onSubmit={handleSaveGeneral} className="space-y-3">
               <div className="space-y-1.5">
                 <Label htmlFor="board-cfg-title" className="text-xs">Título do quadro</Label>
-                <Input id="board-cfg-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} required className="text-xs" />
+                <Input id="board-cfg-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} required className="text-base sm:text-xs" />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="board-cfg-desc" className="text-xs">Descrição curta</Label>
-                <Textarea id="board-cfg-desc" value={desc} onChange={(e) => setDesc(e.target.value)} maxLength={300} rows={3} className="text-xs" />
+                <Textarea id="board-cfg-desc" value={desc} onChange={(e) => setDesc(e.target.value)} maxLength={300} rows={3} className="text-base sm:text-xs" />
               </div>
               <div className="flex justify-end">
                 <Button type="submit" size="sm" disabled={saving || !title.trim()} className="gap-1.5">
@@ -283,7 +283,7 @@ export function BoardSettingsDialog({
                         onChange={(e) => setCols((cur) => cur.map((c, i) => (i === idx ? { ...c, name: e.target.value } : c)))}
                         placeholder="Nome da coluna"
                         maxLength={50}
-                        className="h-8 min-w-0 flex-1 basis-full text-xs sm:basis-auto"
+                        className="h-10 min-w-0 flex-1 basis-full text-base sm:h-8 sm:basis-auto sm:text-xs"
                         required
                       />
                       <button type="button" onClick={() => moveCol(idx, -1)} disabled={idx === 0} aria-label="Mover coluna para cima" className="shrink-0 rounded p-1 text-muted-foreground hover:bg-secondary disabled:opacity-30">

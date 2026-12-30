@@ -297,6 +297,7 @@ func (s *Server) handleOAuthGitHubExchange(w http.ResponseWriter, r *http.Reques
 			writeErr(w, http.StatusInternalServerError, "failed to link github account")
 			return
 		}
+		updated = s.backfillDisplayNameIfDefault(r.Context(), updated, ghUser.RawName, ghUser.Login, updated.Email)
 		updated = s.syncGitHubAvatarIfEmpty(r.Context(), updated, ghUser.AvatarURL)
 		s.refreshOwnerIntegrationTokens(r.Context(), st.UserID, ghUser.Login, tokenEnc)
 		writeJSON(w, http.StatusOK, map[string]any{"mode": "connect", "user": updated})
@@ -365,11 +366,52 @@ func (s *Server) handleOAuthGoogleExchange(w http.ResponseWriter, r *http.Reques
 	s.respondWithSession(w, http.StatusOK, user)
 }
 
+var errGitHubTokenUnauthorized = errors.New("github oauth token unauthorized")
+
 type githubProfile struct {
 	ID        string
 	Login     string
 	Name      string
+	RawName   string
 	AvatarURL string
+}
+
+func shouldBackfillDisplayName(currentName, login, email string) bool {
+	cur := strings.ToLower(strings.TrimSpace(currentName))
+	if cur == "" {
+		return true
+	}
+	lg := strings.ToLower(strings.TrimSpace(login))
+	if lg != "" && (cur == lg || cur == "@"+lg) {
+		return true
+	}
+	em := strings.ToLower(strings.TrimSpace(email))
+	if em != "" {
+		if cur == em {
+			return true
+		}
+		if idx := strings.IndexByte(em, '@'); idx > 0 && cur == em[:idx] {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) backfillDisplayNameIfDefault(ctx context.Context, user storage.UserRecord, rawName, login, email string) storage.UserRecord {
+	clean := auth.SanitizeDisplayName(rawName, 120)
+	if clean == "" || strings.EqualFold(clean, login) || strings.EqualFold(clean, email) {
+		return user
+	}
+	if !shouldBackfillDisplayName(user.Name, login, email) {
+		return user
+	}
+	updated, err := s.users.UpdateUserProfile(ctx, storage.ProfileUpdate{
+		UserID: user.ID, Name: clean, AvatarDataURL: nil, GitHubUsername: user.GitHubUsername,
+	})
+	if err != nil {
+		return user
+	}
+	return updated
 }
 
 func (s *Server) exchangeGitHubCode(ctx context.Context, code string) (string, error) {
@@ -419,6 +461,9 @@ func (s *Server) fetchGitHubProfile(ctx context.Context, accessToken string) (gi
 		return githubProfile{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return githubProfile{}, errGitHubTokenUnauthorized
+	}
 	if resp.StatusCode != http.StatusOK {
 		return githubProfile{}, fmt.Errorf("github user status %d", resp.StatusCode)
 	}
@@ -434,11 +479,12 @@ func (s *Server) fetchGitHubProfile(ctx context.Context, accessToken string) (gi
 	if raw.ID == 0 || strings.TrimSpace(raw.Login) == "" {
 		return githubProfile{}, errors.New("incomplete github profile")
 	}
-	name := strings.TrimSpace(raw.Name)
+	rawName := auth.SanitizeDisplayName(raw.Name, 120)
+	name := rawName
 	if name == "" {
 		name = raw.Login
 	}
-	return githubProfile{ID: strconv.FormatInt(raw.ID, 10), Login: raw.Login, Name: name, AvatarURL: strings.TrimSpace(raw.AvatarURL)}, nil
+	return githubProfile{ID: strconv.FormatInt(raw.ID, 10), Login: raw.Login, Name: name, RawName: rawName, AvatarURL: strings.TrimSpace(raw.AvatarURL)}, nil
 }
 
 func (s *Server) syncGitHubAvatarIfEmpty(ctx context.Context, user storage.UserRecord, avatarURL string) storage.UserRecord {
@@ -540,10 +586,18 @@ func (s *Server) fetchGitHubVerifiedEmail(ctx context.Context, accessToken strin
 
 func (s *Server) upsertGitHubLoginUser(ctx context.Context, gh githubProfile, email, tokenEnc string) (storage.UserRecord, error) {
 	if existing, err := s.users.GetUserByOAuth(ctx, "github", gh.ID); err == nil {
-		return s.users.LinkGitHubAccount(ctx, existing.ID, gh.ID, gh.Login, tokenEnc)
+		linked, lErr := s.users.LinkGitHubAccount(ctx, existing.ID, gh.ID, gh.Login, tokenEnc)
+		if lErr != nil {
+			return linked, lErr
+		}
+		return s.backfillDisplayNameIfDefault(ctx, linked, gh.RawName, gh.Login, linked.Email), nil
 	}
 	if existing, err := s.users.GetUserByEmail(ctx, email); err == nil {
-		return s.users.LinkGitHubAccount(ctx, existing.ID, gh.ID, gh.Login, tokenEnc)
+		linked, lErr := s.users.LinkGitHubAccount(ctx, existing.ID, gh.ID, gh.Login, tokenEnc)
+		if lErr != nil {
+			return linked, lErr
+		}
+		return s.backfillDisplayNameIfDefault(ctx, linked, gh.RawName, gh.Login, linked.Email), nil
 	}
 	return s.users.CreateUser(ctx, storage.UserRecord{
 		Name:            gh.Name,
@@ -562,6 +616,7 @@ type googleProfile struct {
 	Email         string `json:"email"`
 	EmailVerified bool   `json:"email_verified"`
 	Name          string `json:"name"`
+	RawName       string `json:"-"`
 }
 
 func (s *Server) exchangeGoogleCode(ctx context.Context, code string) (string, error) {
@@ -618,18 +673,25 @@ func (s *Server) fetchGoogleUserInfo(ctx context.Context, accessToken string) (g
 	if strings.TrimSpace(p.Sub) == "" {
 		return googleProfile{}, errors.New("missing google sub")
 	}
-	if strings.TrimSpace(p.Name) == "" {
+	p.RawName = auth.SanitizeDisplayName(p.Name, 120)
+	if p.RawName == "" {
 		p.Name = p.Email
+	} else {
+		p.Name = p.RawName
 	}
 	return p, nil
 }
 
 func (s *Server) upsertGoogleLoginUser(ctx context.Context, g googleProfile, email string) (storage.UserRecord, error) {
 	if existing, err := s.users.GetUserByOAuth(ctx, "google", g.Sub); err == nil {
-		return existing, nil
+		return s.backfillDisplayNameIfDefault(ctx, existing, g.RawName, existing.GitHubUsername, existing.Email), nil
 	}
 	if existing, err := s.users.GetUserByEmail(ctx, email); err == nil {
-		return s.users.LinkGoogleAccount(ctx, existing.ID, g.Sub)
+		linked, lErr := s.users.LinkGoogleAccount(ctx, existing.ID, g.Sub)
+		if lErr != nil {
+			return linked, lErr
+		}
+		return s.backfillDisplayNameIfDefault(ctx, linked, g.RawName, linked.GitHubUsername, linked.Email), nil
 	}
 	return s.users.CreateUser(ctx, storage.UserRecord{
 		Name:         g.Name,

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -43,6 +45,24 @@ func NormalizeEmail(raw string) (string, error) {
 		return "", errors.New("email contains forbidden characters")
 	}
 	return cleaned, nil
+}
+
+// SanitizeDisplayName strips ASCII control chars and Unicode format/bidi chars (CWE-150).
+// If maxRunes > 0, the cleaned string is truncated to at most maxRunes Unicode codepoints.
+func SanitizeDisplayName(raw string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if maxRunes > 0 && utf8.RuneCountInString(cleaned) > maxRunes {
+		return strings.TrimSpace(string([]rune(cleaned)[:maxRunes]))
+	}
+	return cleaned
 }
 
 // ValidateGitHubUsername validates empty or official GitHub username syntax (GF-06).

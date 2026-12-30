@@ -51,3 +51,16 @@ func TestValidateAvatarDataURLMagicBytesAndXSS(t *testing.T) {
 		t.Fatal("AVI disguised as WebP must be rejected (GF-05)")
 	}
 }
+
+func TestSanitizeDisplayNameStripsControlsAndBidi(t *testing.T) {
+	if got := SanitizeDisplayName("  Carlos\u202e \x07Henrique\u200b  ", 120); got != "Carlos Henrique" {
+		t.Fatalf("expected clean name, got %q", got)
+	}
+	if got := SanitizeDisplayName("\u202e\x07\u200b", 120); got != "" {
+		t.Fatalf("expected empty after stripping controls/bidi, got %q", got)
+	}
+	long := strings.Repeat("á", 125)
+	if got := SanitizeDisplayName(long, 120); len([]rune(got)) != 120 {
+		t.Fatalf("expected truncated 120 runes, got %d", len([]rune(got)))
+	}
+}

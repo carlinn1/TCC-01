@@ -170,3 +170,66 @@ func TestOAuthConnectBindsToAuthenticatedUserAndRejectsUnverifiedEmail(t *testin
 		t.Fatalf("GF-06 violation: expected 503 when google oauth unconfigured, got %d", rec.Code)
 	}
 }
+
+func (s *Server) clearSyncNameCooldownForTest() {
+	s.syncNameMu.Lock()
+	clear(s.syncNameLast)
+	s.syncNameMu.Unlock()
+}
+
+func TestOAuthBackfillsDefaultDisplayNameWithoutOverwritingCustomName(t *testing.T) {
+	srv, _ := setupOAuthTestServer(t, true, true)
+
+	// Pre-provisioned "@carlinn1" should be backfilled with "Carlos Silva" on connect (GF-05)
+	reg := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"@carlinn1","email":"c@unb.br","password":"strongPassword123"}`})
+	var sess struct{ Token string `json:"token"` }
+	_ = json.Unmarshal(reg.Body.Bytes(), &sess)
+	cStart := doJSON(srv, jsonReq{http.MethodGet, "/api/v1/auth/oauth/github/start?mode=connect", sess.Token, ""})
+	var cs struct{ State string `json:"state"` }
+	_ = json.Unmarshal(cStart.Body.Bytes(), &cs)
+	conn := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/oauth/github/exchange", sess.Token, `{"code":"ok","state":"` + cs.State + `"}`})
+	if conn.Code != http.StatusOK || !strings.Contains(conn.Body.String(), `"name":"Carlos Silva"`) {
+		t.Fatalf("expected @carlinn1 backfilled to Carlos Silva, got %d: %s", conn.Code, conn.Body.String())
+	}
+
+	// Custom name MUST NOT be overwritten on subsequent login
+	if r := doJSON(srv, jsonReq{http.MethodPatch, "/api/v1/users/me", sess.Token, `{"name":"Nome Customizado"}`}); r.Code != http.StatusOK {
+		t.Fatalf("custom rename failed: %d", r.Code)
+	}
+	lStart := doJSON(srv, jsonReq{http.MethodGet, "/api/v1/auth/oauth/github/start", "", ""})
+	var ls struct{ State string `json:"state"` }
+	_ = json.Unmarshal(lStart.Body.Bytes(), &ls)
+	login := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/oauth/github/exchange", "", `{"code":"ok2","state":"` + ls.State + `"}`})
+	if login.Code != http.StatusOK || !strings.Contains(login.Body.String(), `"name":"Nome Customizado"`) {
+		t.Fatalf("custom name must be preserved on login, got %d: %s", login.Code, login.Body.String())
+	}
+
+	// Empty RawName on GitHub must return 422 on sync-github-name without overwriting custom name (GF-01)
+	emptyGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			writeJSON(w, http.StatusOK, map[string]any{"id": 4242, "login": "carlinn1", "name": ""})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer emptyGH.Close()
+	srv.oauth.GitHubAPIBaseURL = emptyGH.URL
+	srv.oauth.HTTPClient = emptyGH.Client()
+	srv.clearSyncNameCooldownForTest()
+	if r := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/users/me/sync-github-name", sess.Token, ""}); r.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 when github public name is empty, got %d: %s", r.Code, r.Body.String())
+	}
+
+	// GitHub 401 token expired -> friendly 401 (never 500)
+	unauthGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer unauthGH.Close()
+	srv.oauth.GitHubAPIBaseURL = unauthGH.URL
+	srv.oauth.HTTPClient = unauthGH.Client()
+	srv.clearSyncNameCooldownForTest()
+	if r := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/users/me/sync-github-name", sess.Token, ""}); r.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when github token expired, got %d: %s", r.Code, r.Body.String())
+	}
+}

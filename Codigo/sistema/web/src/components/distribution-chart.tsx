@@ -35,9 +35,9 @@ export function DistributionChart({ scenario, targetDays }: { scenario: Scenario
   ];
 
   return (
-    <div>
-      <div className="scrollbar-subtle overflow-x-auto">
-        <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full min-w-[640px]" role="img" aria-labelledby={`${id}-title ${id}-desc`}>
+    <div className="min-w-0 max-w-full">
+      <div className="scrollbar-subtle max-w-full overflow-x-auto pb-1">
+        <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full min-w-[560px]" role="img" aria-labelledby={`${id}-title ${id}-desc`}>
           <title id={`${id}-title`}>Distribuição probabilística do término do projeto</title>
           <desc id={`${id}-desc`}>Histograma de duração com curva de distribuição acumulada e referências CPM, meta e P85.</desc>
           <defs>

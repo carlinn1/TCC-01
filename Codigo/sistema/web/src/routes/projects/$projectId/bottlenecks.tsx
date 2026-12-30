@@ -46,34 +46,34 @@ function BottlenecksPage() {
         </Card>
       ) : (
         <div className="grid gap-6 lg:grid-cols-3">
-          <Card className="p-4">
-            <div className="mb-3 flex items-center gap-2 text-xs font-semibold"><Clock className="h-4 w-4 text-warning" />PRs parados em revisão ({data.stalled_prs.length})</div>
+          <Card className="min-w-0 p-4">
+            <div className="mb-3 flex items-center gap-2 text-xs font-semibold"><Clock className="h-4 w-4 shrink-0 text-warning" />PRs parados em revisão ({data.stalled_prs.length})</div>
             <div className="space-y-2">
               {data.stalled_prs.map((pr) => (
-                <div key={pr.number} className="rounded-md border p-2.5 text-xs">
-                  <div className="font-medium">#{pr.number} {pr.title}</div>
-                  <div className="mt-1 font-mono text-[10px] text-muted-foreground">@{pr.author_login}</div>
+                <div key={pr.number} className="min-w-0 rounded-md border p-2.5 text-xs">
+                  <div className="break-words font-medium">#{pr.number} {pr.title}</div>
+                  <div className="mt-1 break-all font-mono text-[10px] text-muted-foreground">@{pr.author_login}</div>
                 </div>
               ))}
             </div>
           </Card>
-          <Card className="p-4">
-            <div className="mb-3 flex items-center gap-2 text-xs font-semibold"><UserX className="h-4 w-4 text-destructive" />Tarefas sem responsável ({data.unassigned_tasks.length})</div>
+          <Card className="min-w-0 p-4">
+            <div className="mb-3 flex items-center gap-2 text-xs font-semibold"><UserX className="h-4 w-4 shrink-0 text-destructive" />Tarefas sem responsável ({data.unassigned_tasks.length})</div>
             <div className="space-y-2">
               {data.unassigned_tasks.map((t) => (
-                <div key={t.id} className="rounded-md border p-2.5 text-xs">
-                  <div className="font-medium">{t.external_key} {t.title_sanitized}</div>
+                <div key={t.id} className="min-w-0 rounded-md border p-2.5 text-xs">
+                  <div className="break-words font-medium">{t.external_key} {t.title_sanitized}</div>
                   <div className="mt-1 font-mono text-[10px] text-muted-foreground">{t.status}</div>
                 </div>
               ))}
             </div>
           </Card>
-          <Card className="p-4">
-            <div className="mb-3 flex items-center gap-2 text-xs font-semibold"><AlertTriangle className="h-4 w-4 text-warning" />Carga elevada ({data.overload_alerts.length})</div>
+          <Card className="min-w-0 p-4">
+            <div className="mb-3 flex items-center gap-2 text-xs font-semibold"><AlertTriangle className="h-4 w-4 shrink-0 text-warning" />Carga elevada ({data.overload_alerts.length})</div>
             <div className="space-y-2">
               {data.overload_alerts.map((al) => (
-                <div key={al.login} className="rounded-md border p-2.5 text-xs">
-                  <div className="font-mono font-medium">@{al.login}</div>
+                <div key={al.login} className="min-w-0 rounded-md border p-2.5 text-xs">
+                  <div className="break-all font-mono font-medium">@{al.login}</div>
                   <div className="mt-1 text-[11px] text-muted-foreground">{al.active_tasks} tarefas ativas simultâneas</div>
                 </div>
               ))}

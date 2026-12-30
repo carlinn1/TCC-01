@@ -310,10 +310,10 @@ function TeamPage() {
       )}
 
       <div className="grid gap-5 lg:grid-cols-2">
-        <section className="rounded-xl border bg-card p-5">
+        <section className="min-w-0 rounded-xl border bg-card p-4 sm:p-5">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-sm font-semibold">
-              <Users className="h-4 w-4 text-primary" />
+              <Users className="h-4 w-4 shrink-0 text-primary" />
               Membros do Projeto ({members.length})
             </h2>
           </div>
@@ -322,10 +322,10 @@ function TeamPage() {
           ) : (
             <div className="space-y-2">
               {members.map((m) => (
-                <div key={m.user_id} className="flex items-center justify-between gap-3 rounded-lg border bg-background p-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 truncate text-xs font-semibold">
-                      <span className="truncate">{m.name}</span>
+                <div key={m.user_id} className="flex min-w-0 flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+                      <span className="min-w-0 break-words sm:truncate">{m.name}</span>
                       {m.is_repo_owner && (
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 font-mono text-[9px] font-semibold text-warning">
                           <Crown className="h-2.5 w-2.5" />
@@ -333,15 +333,15 @@ function TeamPage() {
                         </span>
                       )}
                     </div>
-                    <div className="truncate text-[11px] text-muted-foreground">
+                    <div className="min-w-0 break-all text-[11px] text-muted-foreground sm:truncate">
                       {m.email}
                       {m.github_username ? ` · @${m.github_username}` : ""}
                     </div>
                   </div>
                   {isManager && !isMockMode ? (
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex w-full shrink-0 items-center justify-between gap-2 sm:w-auto sm:justify-end">
                       <Select value={m.role} disabled={submitting || (Boolean(m.is_repo_owner) && m.email.toLowerCase() !== (session?.email ?? "").toLowerCase())} onValueChange={(v) => requestMemberRoleChange(m.email, m.name || m.email, v as Role)}>
-                        <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectTrigger className="h-10 min-w-0 flex-1 text-base sm:h-8 sm:w-36 sm:flex-none sm:text-xs"><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="MANAGER">Gestor</SelectItem>
                           <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
@@ -352,7 +352,7 @@ function TeamPage() {
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        className="text-muted-foreground hover:bg-danger-soft hover:text-destructive"
+                        className="h-10 w-10 shrink-0 text-muted-foreground hover:bg-danger-soft hover:text-destructive sm:h-8 sm:w-8"
                         disabled={submitting || Boolean(m.is_repo_owner) || (m.role === "MANAGER" && managerCount <= 1)}
                         title={m.is_repo_owner ? "O dono do repositório só pode ser removido transferindo a posse no GitHub" : m.role === "MANAGER" && managerCount <= 1 ? "Não é possível remover o único Gestor do projeto" : `Remover ${m.name || m.email} do Tática`}
                         aria-label={`Remover ${m.name || m.email}`}
@@ -362,7 +362,7 @@ function TeamPage() {
                       </Button>
                     </div>
                   ) : (
-                    <RoleBadge role={m.role} />
+                    <div className="shrink-0"><RoleBadge role={m.role} /></div>
                   )}
                 </div>
               ))}
@@ -370,16 +370,16 @@ function TeamPage() {
           )}
 
           {isManager && !isMockMode && (
-            <form onSubmit={handleInvite} className="mt-5 space-y-3 border-t pt-4">
+            <form onSubmit={handleInvite} className="mt-5 min-w-0 space-y-3 border-t pt-4">
               <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <UserPlus className="h-3.5 w-3.5 text-primary" />
+                <UserPlus className="h-3.5 w-3.5 shrink-0 text-primary" />
                 Convidar usuário do Tática (@login ou e-mail)
               </div>
               <p className="text-[11px] leading-4 text-muted-foreground">
                 Para acompanhar como <strong>Auditor</strong> (ex.: professor/banca), não é necessário ter acesso no repositório GitHub.
               </p>
-              <div className="grid gap-2 sm:grid-cols-[1fr_140px]">
-                <div>
+              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px]">
+                <div className="min-w-0">
                   <Label htmlFor={`${id}-email`} className="sr-only">@login ou e-mail</Label>
                   <Input
                     id={`${id}-email`}
@@ -388,11 +388,11 @@ function TeamPage() {
                     value={inviteEmail}
                     onChange={(e) => setInviteEmail(e.target.value)}
                     required
-                    className="h-9 text-xs"
+                    className="h-10 w-full min-w-0 text-base sm:h-9 sm:text-xs"
                   />
                 </div>
                 <Select value={inviteRole} onValueChange={(v) => setInviteRole(v as Role)}>
-                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="h-10 w-full min-w-0 text-base sm:h-9 sm:text-xs"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="AUDITOR">Auditor</SelectItem>
                     <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
@@ -401,7 +401,7 @@ function TeamPage() {
                 </Select>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button type="submit" size="sm" disabled={submitting}>
+                <Button type="submit" size="sm" disabled={submitting} className="h-10 w-full sm:h-8 sm:w-auto">
                   <Send className="h-3.5 w-3.5" />
                   {submitting ? "Enviando…" : "Enviar convite"}
                 </Button>
@@ -410,10 +410,10 @@ function TeamPage() {
           )}
         </section>
 
-        <section className="rounded-xl border bg-card p-5">
+        <section className="min-w-0 rounded-xl border bg-card p-4 sm:p-5">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-sm font-semibold">
-              <Github className="h-4 w-4 text-primary" />
+              <Github className="h-4 w-4 shrink-0 text-primary" />
               Colaboradores do Repositório GitHub ({collaborators.length})
             </h2>
           </div>
@@ -435,7 +435,7 @@ function TeamPage() {
                       ? "Convite recusado"
                       : "Derivado do repositório GitHub";
                 return (
-                  <div key={c.login} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-background p-3">
+                  <div key={c.login} className="flex min-w-0 flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-secondary font-mono text-[11px] font-semibold">
                         {c.login.slice(0, 2).toUpperCase()}
@@ -445,13 +445,13 @@ function TeamPage() {
                         <div className="truncate text-[11px] text-muted-foreground">{statusLabel}</div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap sm:justify-end">
                       {isManager && !isMockMode && !linkedMember && (
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="h-8 gap-1.5 text-xs"
+                          className="h-10 flex-1 gap-1.5 text-xs sm:h-8 sm:flex-none"
                           disabled={invitingLogin === c.login}
                           onClick={() => void handleSendInvite(c.login, effectiveRole)}
                         >
@@ -469,7 +469,7 @@ function TeamPage() {
                           disabled={submitting}
                           onValueChange={(v) => requestCollaboratorRoleChange(c.login, v as Role)}
                         >
-                          <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
+                          <SelectTrigger className="h-10 min-w-0 flex-1 text-base sm:h-8 sm:w-36 sm:flex-none sm:text-xs"><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="MANAGER">Gestor</SelectItem>
                             <SelectItem value="DEVELOPER">Desenvolvedor</SelectItem>
@@ -489,8 +489,8 @@ function TeamPage() {
       </div>
 
       <Dialog open={pendingChange !== null} onOpenChange={(open) => { if (!open && !submitting) setPendingChange(null); }}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-hidden p-5 sm:max-w-md sm:p-6">
+          <DialogHeader className="min-w-0 shrink-0 pr-12 text-left">
             <DialogTitle className="flex items-center gap-2 text-base">
               {pendingChange?.isSelf ? (
                 <AlertTriangle className="h-4 w-4 text-amber-500" />
@@ -537,8 +537,8 @@ function TeamPage() {
       </Dialog>
 
       <Dialog open={pendingRemoval !== null} onOpenChange={(open) => { if (!open && !submitting) setPendingRemoval(null); }}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-hidden p-5 sm:max-w-md sm:p-6">
+          <DialogHeader className="min-w-0 shrink-0 pr-12 text-left">
             <DialogTitle className="flex items-center gap-2 text-base">
               <AlertTriangle className="h-4 w-4 text-destructive" />
               Remover membro do projeto
@@ -560,8 +560,8 @@ function TeamPage() {
       </Dialog>
 
       <Dialog open={leaveOpen} onOpenChange={(open) => { if (!open && !submitting) setLeaveOpen(false); }}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-hidden p-5 sm:max-w-md sm:p-6">
+          <DialogHeader className="min-w-0 shrink-0 pr-12 text-left">
             <DialogTitle className="flex items-center gap-2 text-base">
               <LogOut className="h-4 w-4 text-destructive" />
               Sair do projeto

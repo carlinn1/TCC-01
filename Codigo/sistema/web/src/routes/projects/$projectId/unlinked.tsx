@@ -87,30 +87,37 @@ function UnlinkedPage() {
                 {prs.map((pr) => {
                   const key = `pr:${pr.number}`;
                   return (
-                    <div key={pr.number} className="flex flex-wrap items-center gap-3 p-4">
-                      <GitPullRequest className="h-4 w-4 text-primary" />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium">#{pr.number} {pr.title}</div>
-                        <div className="font-mono text-[11px] text-muted-foreground">@{pr.author_login || "desconhecido"} · {pr.state}</div>
-                      </div>
-                      {canManage && tasks.length > 0 && (
-                        <div className="flex items-center gap-2">
-                          <select
-                            className="h-8 rounded-md border bg-background px-2 text-xs"
-                            value={selectedTask[key] ?? ""}
-                            onChange={(e) => setSelectedTask((prev) => ({ ...prev, [key]: e.target.value }))}
-                          >
-                            <option value="">Escolher tarefa…</option>
-                            {tasks.map((t) => <option key={t.id} value={t.id}>{t.externalKey} {t.titleSanitized}</option>)}
-                          </select>
-                          <Button size="sm" onClick={() => void linkItem("pr", String(pr.number))}>Vincular</Button>
+                    <div key={pr.number} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <GitPullRequest className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                        <div className="min-w-0 flex-1">
+                          <div className="break-words text-sm font-medium sm:truncate">#{pr.number} {pr.title}</div>
+                          <div className="font-mono text-[11px] text-muted-foreground break-all sm:truncate">@{pr.author_login || "desconhecido"} · {pr.state}</div>
                         </div>
-                      )}
-                      <Button type="button" variant="ghost" size="icon-sm" aria-label="Ler conteúdo" title="Ler dentro do Tática" onClick={() => setActiveTarget({ type: "PR", ref: String(pr.number), title: `PR #${pr.number} ${pr.title}` })}><Eye className="h-3.5 w-3.5" /></Button>
-                      {(() => {
-                        const safeUrl = safeExternalUrl(pr.html_url);
-                        return safeUrl ? <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a> : null;
-                      })()}
+                      </div>
+                      <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                        {canManage && tasks.length > 0 && (
+                          <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                            <select
+                              aria-label={`Selecionar tarefa para PR #${pr.number}`}
+                              className="h-10 w-full min-w-0 rounded-md border bg-background px-2.5 text-base sm:h-8 sm:w-52 sm:text-xs"
+                              value={selectedTask[key] ?? ""}
+                              onChange={(e) => setSelectedTask((prev) => ({ ...prev, [key]: e.target.value }))}
+                            >
+                              <option value="">Escolher tarefa…</option>
+                              {tasks.map((t) => <option key={t.id} value={t.id}>{t.externalKey} {t.titleSanitized}</option>)}
+                            </select>
+                            <Button size="sm" className="h-10 w-full shrink-0 sm:h-8 sm:w-auto" onClick={() => void linkItem("pr", String(pr.number))}>Vincular</Button>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-end gap-2">
+                          <Button type="button" variant="ghost" size="icon-sm" className="h-10 w-10 sm:h-8 sm:w-8" aria-label="Ler conteúdo" title="Ler dentro do Tática" onClick={() => setActiveTarget({ type: "PR", ref: String(pr.number), title: `PR #${pr.number} ${pr.title}` })}><Eye className="h-4 w-4 sm:h-3.5 sm:w-3.5" /></Button>
+                          {(() => {
+                            const safeUrl = safeExternalUrl(pr.html_url);
+                            return safeUrl ? <a href={safeUrl} target="_blank" rel="noopener noreferrer" aria-label="Abrir no GitHub" className="inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground sm:h-8 sm:w-8"><ExternalLink className="h-4 w-4 sm:h-3.5 sm:w-3.5" /></a> : null;
+                          })()}
+                        </div>
+                      </div>
                     </div>
                   );
                 })}
@@ -124,30 +131,37 @@ function UnlinkedPage() {
                 {commits.map((cm) => {
                   const key = `commit:${cm.sha}`;
                   return (
-                    <div key={cm.sha} className="flex flex-wrap items-center gap-3 p-4">
-                      <GitCommit className="h-4 w-4 text-success" />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium">{cm.message_sanitized}</div>
-                        <div className="font-mono text-[11px] text-muted-foreground">{cm.sha.slice(0, 7)} · @{cm.author_login || "desconhecido"} · {cm.branch}</div>
-                      </div>
-                      {canManage && tasks.length > 0 && (
-                        <div className="flex items-center gap-2">
-                          <select
-                            className="h-8 rounded-md border bg-background px-2 text-xs"
-                            value={selectedTask[key] ?? ""}
-                            onChange={(e) => setSelectedTask((prev) => ({ ...prev, [key]: e.target.value }))}
-                          >
-                            <option value="">Escolher tarefa…</option>
-                            {tasks.map((t) => <option key={t.id} value={t.id}>{t.externalKey} {t.titleSanitized}</option>)}
-                          </select>
-                          <Button size="sm" onClick={() => void linkItem("commit", cm.sha)}>Vincular</Button>
+                    <div key={cm.sha} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <GitCommit className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+                        <div className="min-w-0 flex-1">
+                          <div className="break-words text-sm font-medium sm:truncate">{cm.message_sanitized}</div>
+                          <div className="font-mono text-[11px] text-muted-foreground break-all sm:truncate">{cm.sha.slice(0, 7)} · @{cm.author_login || "desconhecido"} · {cm.branch}</div>
                         </div>
-                      )}
-                      <Button type="button" variant="ghost" size="icon-sm" aria-label="Ler commit" title="Ler dentro do Tática" onClick={() => setActiveTarget({ type: "COMMIT", ref: cm.sha, title: cm.message_sanitized })}><Eye className="h-3.5 w-3.5" /></Button>
-                      {(() => {
-                        const safeUrl = safeExternalUrl(cm.html_url);
-                        return safeUrl ? <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-3.5 w-3.5" /></a> : null;
-                      })()}
+                      </div>
+                      <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                        {canManage && tasks.length > 0 && (
+                          <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                            <select
+                              aria-label={`Selecionar tarefa para commit ${cm.sha.slice(0, 7)}`}
+                              className="h-10 w-full min-w-0 rounded-md border bg-background px-2.5 text-base sm:h-8 sm:w-52 sm:text-xs"
+                              value={selectedTask[key] ?? ""}
+                              onChange={(e) => setSelectedTask((prev) => ({ ...prev, [key]: e.target.value }))}
+                            >
+                              <option value="">Escolher tarefa…</option>
+                              {tasks.map((t) => <option key={t.id} value={t.id}>{t.externalKey} {t.titleSanitized}</option>)}
+                            </select>
+                            <Button size="sm" className="h-10 w-full shrink-0 sm:h-8 sm:w-auto" onClick={() => void linkItem("commit", cm.sha)}>Vincular</Button>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-end gap-2">
+                          <Button type="button" variant="ghost" size="icon-sm" className="h-10 w-10 sm:h-8 sm:w-8" aria-label="Ler commit" title="Ler dentro do Tática" onClick={() => setActiveTarget({ type: "COMMIT", ref: cm.sha, title: cm.message_sanitized })}><Eye className="h-4 w-4 sm:h-3.5 sm:w-3.5" /></Button>
+                          {(() => {
+                            const safeUrl = safeExternalUrl(cm.html_url);
+                            return safeUrl ? <a href={safeUrl} target="_blank" rel="noopener noreferrer" aria-label="Abrir no GitHub" className="inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground sm:h-8 sm:w-8"><ExternalLink className="h-4 w-4 sm:h-3.5 sm:w-3.5" /></a> : null;
+                          })()}
+                        </div>
+                      </div>
                     </div>
                   );
                 })}

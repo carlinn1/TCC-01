@@ -64,9 +64,9 @@ function renderInline(text: string): ReactNode[] {
       return <strong key={i} className="font-semibold text-foreground">{part.slice(2, -2)}</strong>;
     }
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return <code key={i} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{part.slice(1, -1)}</code>;
+      return <code key={i} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground break-words [overflow-wrap:anywhere]">{part.slice(1, -1)}</code>;
     }
-    return <span key={i}>{part}</span>;
+    return <span key={i} className="break-words [overflow-wrap:anywhere]">{part}</span>;
   });
 }
 
@@ -92,9 +92,9 @@ function SafeMarkdown({ content }: { content: string }) {
       }
       i++;
       blocks.push(
-        <div key={`code-${i}`} className="my-2 overflow-hidden rounded-lg border bg-muted/40">
+        <div key={`code-${i}`} className="my-2 max-w-full overflow-hidden rounded-lg border bg-muted/40">
           {lang && <div className="border-b bg-muted/60 px-3 py-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{lang}</div>}
-          <pre className="overflow-x-auto p-3 font-mono text-[11px] leading-5 text-foreground/90">{codeLines.join("\n")}</pre>
+          <pre className="max-w-full overflow-x-auto p-3 font-mono text-[11px] leading-5 text-foreground/90">{codeLines.join("\n")}</pre>
         </div>
       );
       continue;
@@ -129,9 +129,9 @@ function SafeMarkdown({ content }: { content: string }) {
     if (check) {
       const done = (check[1] ?? "").toLowerCase() === "x";
       blocks.push(
-        <div key={`chk-${i}`} className="flex items-start gap-2 pl-1 text-xs leading-relaxed">
+        <div key={`chk-${i}`} className="flex min-w-0 items-start gap-2 pl-1 text-xs leading-relaxed">
           {done ? <CheckSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" /> : <Square className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
-          <span className={done ? "line-through text-muted-foreground" : "text-foreground/90"}>{renderInline(check[2] ?? "")}</span>
+          <span className={done ? "min-w-0 flex-1 break-words [overflow-wrap:anywhere] line-through text-muted-foreground" : "min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-foreground/90"}>{renderInline(check[2] ?? "")}</span>
         </div>
       );
       i++;
@@ -141,9 +141,9 @@ function SafeMarkdown({ content }: { content: string }) {
     const bullet = trimmed.match(/^[-*]\s+(.*)$/);
     if (bullet) {
       blocks.push(
-        <div key={`li-${i}`} className="flex items-start gap-2 pl-2 text-xs leading-relaxed text-foreground/90">
+        <div key={`li-${i}`} className="flex min-w-0 items-start gap-2 pl-2 text-xs leading-relaxed text-foreground/90">
           <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-primary" />
-          <span>{renderInline(bullet[1] ?? "")}</span>
+          <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{renderInline(bullet[1] ?? "")}</span>
         </div>
       );
       i++;
@@ -153,25 +153,25 @@ function SafeMarkdown({ content }: { content: string }) {
     const ordered = trimmed.match(/^(\d+)\.\s+(.*)$/);
     if (ordered) {
       blocks.push(
-        <div key={`ol-${i}`} className="flex items-start gap-2 pl-2 text-xs leading-relaxed text-foreground/90">
+        <div key={`ol-${i}`} className="flex min-w-0 items-start gap-2 pl-2 text-xs leading-relaxed text-foreground/90">
           <span className="shrink-0 font-mono text-[11px] font-semibold text-primary">{ordered[1]}.</span>
-          <span>{renderInline(ordered[2] ?? "")}</span>
+          <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{renderInline(ordered[2] ?? "")}</span>
         </div>
       );
       i++;
       continue;
     }
 
-    blocks.push(<p key={`p-${i}`} className="text-xs leading-relaxed text-foreground/90">{renderInline(trimmed)}</p>);
+    blocks.push(<p key={`p-${i}`} className="min-w-0 text-xs leading-relaxed text-foreground/90 break-words [overflow-wrap:anywhere]">{renderInline(trimmed)}</p>);
     i++;
   }
 
-  return <div className="space-y-1.5">{blocks}</div>;
+  return <div className="min-w-0 space-y-1.5 break-words [overflow-wrap:anywhere]">{blocks}</div>;
 }
 
 function PatchBlock({ patch, truncated }: { patch: string; truncated?: boolean | undefined }) {
   return (
-    <div className="mt-2 overflow-x-auto rounded-md border bg-muted/30">
+    <div className="mt-2 max-w-full overflow-x-auto rounded-md border bg-muted/30">
       <pre className="p-2 font-mono text-[11px] leading-5">
         {patch.split("\n").map((line, idx) => {
           const cls = line.startsWith("+")
@@ -233,22 +233,22 @@ export function ActivityDetailDialog({
 
   return (
     <Dialog open={target !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[88vh] w-[calc(100%-2rem)] overflow-y-auto rounded-2xl p-5 sm:max-w-4xl sm:p-6">
-        <DialogHeader className="border-b pb-4">
-          <DialogTitle className="flex flex-wrap items-center gap-2 pr-8 text-lg font-semibold leading-snug">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted/40">
+      <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl p-4 sm:w-full sm:max-w-3xl sm:p-6">
+        <DialogHeader className="min-w-0 shrink-0 border-b pb-4 pr-12 text-left">
+          <DialogTitle className="flex min-w-0 items-start gap-2.5 text-base font-semibold leading-snug sm:text-lg">
+            <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted/40">
               <DetailIcon type={target?.type ?? "ISSUE"} />
             </span>
-            <span className="min-w-0 flex-1 break-words">{detail?.title || target?.title || "Carregando…"}</span>
+            <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{detail?.title || target?.title || "Carregando…"}</span>
+          </DialogTitle>
+          <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-xs">
             {detail?.state && (
-              <span className="rounded-full bg-secondary px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide">
+              <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-foreground">
                 {detail.state}
               </span>
             )}
-          </DialogTitle>
-          <DialogDescription className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs">
-            {detail?.author_login && <span className="font-mono text-foreground/80">@{detail.author_login}</span>}
-            {detail?.merged_by && <span className="font-mono">merge por @{detail.merged_by}</span>}
+            {detail?.author_login && <span className="font-mono text-foreground/80 break-all">@{detail.author_login}</span>}
+            {detail?.merged_by && <span className="font-mono break-all">merge por @{detail.merged_by}</span>}
             {detail?.created_at && <span>{new Date(detail.created_at).toLocaleString("pt-BR")}</span>}
             {(() => {
               const safeUrl = safeExternalUrl(detail?.html_url);
@@ -260,6 +260,7 @@ export function ActivityDetailDialog({
             })()}
           </DialogDescription>
         </DialogHeader>
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden pr-0.5">
 
         {loading && <div className="py-12 text-center text-xs text-muted-foreground">Carregando conteúdo do repositório…</div>}
         {error && <div className="rounded-lg border border-destructive/30 bg-danger-soft p-4 text-xs text-destructive">{error}</div>}
@@ -307,10 +308,10 @@ export function ActivityDetailDialog({
                   Arquivos alterados ({detail.files.length})
                 </div>
                 {detail.files.map((f) => (
-                  <div key={f.filename} className="rounded-xl border p-3">
+                  <div key={f.filename} className="min-w-0 rounded-xl border p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="truncate font-mono font-medium">{f.filename}</span>
-                      <span className="font-mono text-[10px]">
+                      <span className="min-w-0 break-all font-mono font-medium">{f.filename}</span>
+                      <span className="shrink-0 font-mono text-[10px]">
                         <span className="text-success">+{f.additions}</span>{" "}
                         <span className="text-destructive">-{f.deletions}</span>
                       </span>
@@ -328,15 +329,16 @@ export function ActivityDetailDialog({
                   Jobs ({detail.jobs.length})
                 </div>
                 {detail.jobs.map((job, idx) => (
-                  <div key={idx} className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs">
-                    <span className="font-medium">{job.name}</span>
-                    <span className="rounded bg-secondary px-2 py-0.5 font-mono text-[10px]">{job.conclusion || job.status}</span>
+                  <div key={idx} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+                    <span className="min-w-0 break-words font-medium">{job.name}</span>
+                    <span className="shrink-0 rounded bg-secondary px-2 py-0.5 font-mono text-[10px]">{job.conclusion || job.status}</span>
                   </div>
                 ))}
               </div>
             )}
           </div>
         )}
+        </div>
       </DialogContent>
     </Dialog>
   );

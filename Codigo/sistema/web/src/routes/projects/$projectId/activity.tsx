@@ -154,21 +154,21 @@ function ActivityPage() {
         }
       />
 
-      <div className="mb-5 flex flex-wrap items-center gap-3">
-        <div className="flex flex-wrap gap-1.5 rounded-lg border bg-card p-1">
+      <div className="mb-5 flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <div className="flex flex-wrap gap-1 rounded-lg border bg-card p-1">
           {Object.entries(typeLabels).map(([key, label]) => (
-            <Button key={key} size="sm" variant={typeFilter === key ? "default" : "ghost"} onClick={() => setTypeFilter(key)}>
+            <Button key={key} size="sm" className="h-8 flex-1 px-2.5 text-xs sm:flex-none" variant={typeFilter === key ? "default" : "ghost"} onClick={() => setTypeFilter(key)}>
               {label}
             </Button>
           ))}
         </div>
-        <div className="relative min-w-56 flex-1 sm:max-w-72">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por título, @login ou status…" className="pl-9" />
+        <div className="relative w-full min-w-0 flex-1 sm:max-w-72">
+          <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground sm:top-2.5" />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por título, @login ou status…" className="h-10 w-full min-w-0 pl-9 text-base sm:h-9 sm:text-sm" />
         </div>
       </div>
 
-      <Card>
+      <Card className="overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-xs text-muted-foreground">Carregando linha do tempo…</div>
         ) : items.length === 0 ? (
@@ -176,38 +176,40 @@ function ActivityPage() {
         ) : (
           <div className="divide-y">
             {items.map((item) => (
-              <div key={item.id} className="flex flex-wrap items-start gap-3 p-4 hover:bg-muted/35">
-                <div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-background">
-                  <TypeIcon type={item.type} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-semibold">{item.type}</span>
-                    {item.state && <span className="rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{item.state}</span>}
-                    <span className="truncate text-sm font-medium">{item.title}</span>
+              <div key={item.id} className="flex min-w-0 flex-col gap-3 p-4 hover:bg-muted/35 sm:flex-row sm:items-start">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-background">
+                    <TypeIcon type={item.type} />
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
-                    {item.actor_login && <span className="font-mono">@{item.actor_login}</span>}
-                    <span>{new Date(item.observed_at).toLocaleString("pt-BR")}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-semibold">{item.type}</span>
+                      {item.state && <span className="rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{item.state}</span>}
+                    </div>
+                    <div className="mt-1 break-words text-sm font-medium leading-snug">{item.title}</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                      {item.actor_login && <span className="break-all font-mono">@{item.actor_login}</span>}
+                      <span>{new Date(item.observed_at).toLocaleString("pt-BR")}</span>
+                    </div>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
                   {extractRef(item) && (
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-7 gap-1 px-2 text-[11px]"
+                      className="h-9 flex-1 gap-1 px-2.5 text-xs sm:h-7 sm:flex-none sm:px-2 sm:text-[11px]"
                       onClick={() => setActiveTarget({ type: item.type, ref: extractRef(item), title: item.title })}
                     >
-                      <Eye className="h-3 w-3" /> Ler
+                      <Eye className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> Ler
                     </Button>
                   )}
                   {(() => {
                     const safeUrl = safeExternalUrl(item.html_url);
                     return safeUrl ? (
-                      <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] text-muted-foreground hover:text-foreground">
-                        GitHub <ExternalLink className="h-3 w-3" />
+                      <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-md border px-2.5 text-xs text-muted-foreground hover:text-foreground sm:h-7 sm:flex-none sm:px-2 sm:text-[11px]">
+                        GitHub <ExternalLink className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                       </a>
                     ) : null;
                   })()}

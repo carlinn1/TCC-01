@@ -266,30 +266,30 @@ export function AppShell({ children, projectId }: { children: ReactNode; project
   }
 
   return (
-    <div className="min-h-screen bg-background lg:grid lg:grid-cols-[244px_minmax(0,1fr)]">
+    <div className="min-h-dvh overflow-x-hidden bg-background lg:grid lg:grid-cols-[244px_minmax(0,1fr)]">
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-[244px] border-r bg-sidebar lg:block"><SidebarContent projectId={projectId} /></aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
           <button className="absolute inset-0 h-full w-full cursor-default bg-foreground/35" aria-label="Fechar menu" onClick={() => setMobileOpen(false)} />
-          <aside className="relative h-full w-[280px] border-r bg-sidebar shadow-xl" role="dialog" aria-modal="true" aria-label="Menu principal">
-            <Button variant="ghost" size="icon-sm" className="absolute right-3 top-4 z-10" onClick={() => setMobileOpen(false)} aria-label="Fechar navegação"><X /></Button>
+          <aside className="relative h-dvh w-[min(280px,85vw)] border-r bg-sidebar pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-xl" role="dialog" aria-modal="true" aria-label="Menu principal">
+            <Button variant="ghost" size="icon-sm" className="absolute right-2 top-3 z-10 h-11 w-11" onClick={() => setMobileOpen(false)} aria-label="Fechar navegação"><X className="h-5 w-5" /></Button>
             <SidebarContent projectId={projectId} onNavigate={() => setMobileOpen(false)} />
           </aside>
         </div>
       )}
       <div className="min-w-0 lg:col-start-2">
-        <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b bg-background/95 px-4 backdrop-blur sm:px-6">
-          <Button variant="ghost" size="icon-sm" className="lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Abrir navegação"><Menu /></Button>
+        <header className="sticky top-0 z-20 flex h-16 items-center gap-1.5 border-b bg-background/95 px-2.5 backdrop-blur sm:gap-3 sm:px-6">
+          <Button variant="ghost" size="icon-sm" className="h-11 w-11 shrink-0 lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Abrir navegação"><Menu className="h-5 w-5" /></Button>
           <div className="min-w-0 flex-1">
             {project ? (
-              <div className="flex items-center gap-2 text-xs"><Link to="/projects" className="hidden text-muted-foreground hover:text-foreground sm:inline">Projetos</Link><ChevronRight className="hidden h-3 w-3 text-muted-foreground sm:block" /><span className="truncate font-medium">{project.name}</span><span className="hidden rounded bg-secondary px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground sm:inline">v{project.stateVersion}</span></div>
-            ) : <div className="text-xs font-medium text-muted-foreground">Portfólio de projetos</div>}
+              <div className="flex min-w-0 items-center gap-2 text-xs"><Link to="/projects" className="hidden text-muted-foreground hover:text-foreground sm:inline">Projetos</Link><ChevronRight className="hidden h-3 w-3 shrink-0 text-muted-foreground sm:block" /><span className="min-w-0 truncate font-medium">{project.name}</span><span className="hidden shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground sm:inline">v{project.stateVersion}</span></div>
+            ) : <div className="truncate text-xs font-medium text-muted-foreground">Portfólio de projetos</div>}
           </div>
           {isMockMode && <span className="hidden rounded-md border border-warning/25 bg-warning-soft px-2 py-1 font-mono text-[9px] text-warning sm:inline">DEMO</span>}
           {project && <SyncStatusPill projectId={project.id} repository={project.repository} />}
-          <Button variant="ghost" size="icon-sm" onClick={toggleTheme} aria-label={theme === "light" ? "Ativar modo escuro" : "Ativar modo claro"} title={theme === "light" ? "Modo escuro" : "Modo claro"}>{theme === "light" ? <Moon /> : <Sun />}</Button>
-          <NotificationsBell proposalCount={pending} projectId={project?.id} />
-          <Link to="/profile" className="hidden items-center gap-2 border-l pl-3 transition-opacity hover:opacity-80 sm:flex" title="Abrir Meu Perfil">
+          <Button variant="ghost" size="icon-sm" className="h-10 w-10 shrink-0 sm:h-8 sm:w-8" onClick={toggleTheme} aria-label={theme === "light" ? "Ativar modo escuro" : "Ativar modo claro"} title={theme === "light" ? "Modo escuro" : "Modo claro"}>{theme === "light" ? <Moon /> : <Sun />}</Button>
+          <div className="shrink-0"><NotificationsBell proposalCount={pending} projectId={project?.id} /></div>
+          <Link to="/profile" className="hidden shrink-0 items-center gap-2 border-l pl-3 transition-opacity hover:opacity-80 sm:flex" title="Abrir Meu Perfil">
             {session.avatarDataUrl ? (
               <img src={session.avatarDataUrl} alt={session.name} className="h-8 w-8 rounded-full object-cover" />
             ) : (
@@ -297,9 +297,9 @@ export function AppShell({ children, projectId }: { children: ReactNode; project
             )}
             <div className="hidden md:block"><div className="max-w-32 truncate text-xs font-medium">{session.name}</div><RoleBadge role={project?.userRole ?? session.role} className="mt-0.5 border-0 bg-transparent p-0" /></div>
           </Link>
-          <Button variant="ghost" size="icon-sm" onClick={() => { logout(); void navigate({ to: "/login" }); }} aria-label="Sair" title="Encerrar sessão"><LogOut /></Button>
+          <Button variant="ghost" size="icon-sm" className="h-10 w-10 shrink-0 sm:h-8 sm:w-8" onClick={() => { logout(); void navigate({ to: "/login" }); }} aria-label="Sair" title="Encerrar sessão"><LogOut /></Button>
         </header>
-        <main className="mx-auto w-full max-w-[1560px] p-4 sm:p-6 lg:p-8">{children}</main>
+        <main className="mx-auto w-full min-w-0 max-w-[1560px] p-4 sm:p-6 lg:p-8">{children}</main>
       </div>
     </div>
   );

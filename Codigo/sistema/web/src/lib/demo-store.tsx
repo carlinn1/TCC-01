@@ -156,7 +156,8 @@ interface DemoContextValue {
   deleteProject: (projectId: string) => Promise<void>;
   leaveProject: (projectId: string) => Promise<void>;
   loadProjectDetails: (projectId: string) => Promise<void>;
-  updateProfile: (input: { name: string; githubUsername?: string | undefined; avatarDataUrl?: string | undefined; currentPassword?: string | undefined; newPassword?: string | undefined }) => Promise<void>;
+  updateProfile: (input: { name: string; githubUsername?: string | undefined; avatarDataUrl?: string | undefined; currentPassword?: string | undefined; newPassword?: string | undefined }) => Promise<string>;
+  syncGitHubName: () => Promise<string>;
   logout: () => void;
   toggleTheme: () => void;
   resetDemo: () => void;
@@ -228,13 +229,19 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     void apiRequest<{ id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string; github_connected?: boolean }>("/api/v1/auth/me", { signal: controller.signal })
       .then((me) => {
         if (cancelled) return;
-        setSession((current) => current ? {
-          ...current,
-          name: me.name || current.name,
-          avatarDataUrl: me.avatar_data_url,
-          githubUsername: me.github_username,
-          githubConnected: me.github_connected,
-        } : current);
+        setSession((current) => {
+          if (!current) return current;
+          const next: Session = {
+            ...current,
+            name: me.name || current.name,
+            avatarDataUrl: me.avatar_data_url,
+            githubUsername: me.github_username,
+            githubConnected: me.github_connected,
+          };
+          const { avatarDataUrl: _omit, ...light } = next;
+          window.localStorage.setItem("tatica.session", JSON.stringify(light));
+          return next;
+        });
       })
       .catch(() => {});
     void apiRequest<ApiProject[]>("/api/v1/projects", { signal: controller.signal })
@@ -523,28 +530,55 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     updateProfile: async (input) => {
       if (!session) throw new ApiError(401, "Sessão não encontrada.");
       if (!isMockMode) {
-        const res = await apiRequest<{ id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string }>("/api/v1/users/me", {
+        const bodyPayload: Record<string, unknown> = {
+          name: input.name,
+          github_username: input.githubUsername ?? "",
+          current_password: input.currentPassword ?? "",
+          new_password: input.newPassword ?? "",
+        };
+        if (input.avatarDataUrl !== undefined) {
+          bodyPayload["avatar_data_url"] = input.avatarDataUrl;
+        }
+        const res = await apiRequest<{ id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string; github_connected?: boolean }>("/api/v1/users/me", {
           method: "PATCH",
-          body: JSON.stringify({
-            name: input.name,
-            github_username: input.githubUsername ?? "",
-            avatar_data_url: input.avatarDataUrl,
-            current_password: input.currentPassword ?? "",
-            new_password: input.newPassword ?? "",
-          }),
+          body: JSON.stringify(bodyPayload),
         });
         const next: Session = {
-          ...session, name: res.name, avatarDataUrl: res.avatar_data_url, githubUsername: res.github_username,
+          ...session,
+          name: res.name,
+          avatarDataUrl: res.avatar_data_url,
+          githubUsername: res.github_username,
+          githubConnected: res.github_connected ?? session.githubConnected,
         };
         const { avatarDataUrl: _omit, ...light } = next;
         window.localStorage.setItem("tatica.session", JSON.stringify(light));
         setSession(next);
-        return;
+        return res.name;
       }
-      const next: Session = { ...session, name: input.name, avatarDataUrl: input.avatarDataUrl, githubUsername: input.githubUsername };
+      const nextAvatar = input.avatarDataUrl !== undefined ? input.avatarDataUrl : session.avatarDataUrl;
+      const next: Session = { ...session, name: input.name, avatarDataUrl: nextAvatar, githubUsername: input.githubUsername };
       const { avatarDataUrl: _omit, ...light } = next;
       window.localStorage.setItem("tatica.session", JSON.stringify(light));
       setSession(next);
+      return next.name;
+    },
+    syncGitHubName: async () => {
+      if (!session) throw new ApiError(401, "Sessão não encontrada.");
+      if (isMockMode) return session.name;
+      const res = await apiRequest<{ id: string; name: string; email: string; role: Role; avatar_data_url?: string; github_username?: string; github_connected?: boolean }>("/api/v1/users/me/sync-github-name", {
+        method: "POST",
+      });
+      const next: Session = {
+        ...session,
+        name: res.name,
+        avatarDataUrl: res.avatar_data_url ?? session.avatarDataUrl,
+        githubUsername: res.github_username ?? session.githubUsername,
+        githubConnected: res.github_connected ?? session.githubConnected,
+      };
+      const { avatarDataUrl: _omit, ...light } = next;
+      window.localStorage.setItem("tatica.session", JSON.stringify(light));
+      setSession(next);
+      return res.name;
     },
     logout: () => {
       window.localStorage.removeItem("tatica.jwt");

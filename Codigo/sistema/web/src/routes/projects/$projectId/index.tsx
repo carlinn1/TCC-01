@@ -273,7 +273,7 @@ function DashboardPage() {
       ) : (
         <>
           <section
-            className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5"
+            className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
             aria-label="Quantis do motor Monte Carlo"
           >
             <MetricCard
@@ -381,7 +381,7 @@ function DashboardPage() {
               WBS híbrida · estimativas PERT e índice de criticidade do Monte Carlo
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 lg:w-auto">
             <Select
               value={statusFilter}
               onValueChange={(value) =>
@@ -397,7 +397,7 @@ function DashboardPage() {
             >
               <SelectTrigger
                 size="sm"
-                className="w-[155px]"
+                className="w-full sm:w-[155px]"
                 aria-label="Filtrar tarefas por status"
               >
                 <SelectValue />
@@ -420,7 +420,7 @@ function DashboardPage() {
                 })
               }
             >
-              <SelectTrigger size="sm" className="w-[175px]" aria-label="Ordenar tarefas por">
+              <SelectTrigger size="sm" className="min-w-0 flex-1 sm:w-[175px] sm:flex-none" aria-label="Ordenar tarefas por">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -464,7 +464,92 @@ function DashboardPage() {
             <NewTaskDialog projectId={project.id} nextKey={101 + tasks.length} />
           </div>
         </div>
-        <div className="scrollbar-subtle overflow-x-auto">
+        <div className="divide-y md:hidden" aria-label="Lista móvel de tarefas">
+          {visibleTasks.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-muted-foreground">
+              <div className="flex flex-col items-center gap-3">
+                <span>
+                  {statusFilter !== "ALL"
+                    ? `Nenhuma tarefa encontrada com o status "${taskStatusLabels[statusFilter]}".`
+                    : "Nenhuma tarefa cadastrada neste projeto."}
+                </span>
+                {statusFilter !== "ALL" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      navigate({
+                        to: ".",
+                        search: (previous) => ({ ...previous, status: "ALL", page: 1 }),
+                      })
+                    }
+                  >
+                    Limpar filtro
+                  </Button>
+                )}
+              </div>
+            </div>
+          ) : (
+            visibleTasks.map((task) => {
+              const activeRisks = task.risks.filter((risk) => risk.status === "ACTIVE");
+              return (
+                <article key={task.id} className="min-w-0 space-y-3 p-4 text-xs">
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <span className="font-mono text-[10px] text-primary">{task.externalKey}</span>
+                      <div className="mt-0.5 break-words font-medium leading-snug">{task.titleSanitized}</div>
+                    </div>
+                    <TaskStatusBadge status={task.status} />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 rounded-lg bg-secondary/35 p-3">
+                    <div className="min-w-0">
+                      <div className="mb-1 text-[9px] uppercase tracking-wider text-muted-foreground">Progresso</div>
+                      <ProgressBar value={task.progress} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="mb-1 text-[9px] uppercase tracking-wider text-muted-foreground">Criticidade</div>
+                      <ProgressBar
+                        value={task.criticalityIndex}
+                        tone={
+                          task.criticalityIndex >= 75
+                            ? "critical"
+                            : task.criticalityIndex >= 40
+                              ? "warning"
+                              : "primary"
+                        }
+                        label={`IC de ${task.titleSanitized}`}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[9px] uppercase tracking-wider text-muted-foreground">PERT (d.u.)</div>
+                      <div className="mt-0.5 font-mono text-[11px]">
+                        {formatNumber(task.optimistic, 1)} / <strong>{formatNumber(task.mostLikely, 1)}</strong> / {formatNumber(task.pessimistic, 1)}
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[9px] uppercase tracking-wider text-muted-foreground">Folga TF_i</div>
+                      <div className="mt-0.5 font-mono text-[11px]">{formatNumber(task.totalFloat)} d.u.</div>
+                    </div>
+                  </div>
+                  {activeRisks.length > 0 && (
+                    <div className="space-y-1.5">
+                      {activeRisks.map((risk) => (
+                        <div key={risk.id} className="rounded-md border border-warning/20 bg-warning-soft px-2.5 py-1.5 text-[10px]">
+                          <span className="font-mono font-semibold text-warning">{risk.id}</span>{" "}
+                          <span className="break-words">{risk.title}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex justify-end">
+                    <NewTaskDialog projectId={project.id} nextKey={101 + tasks.length} task={task} />
+                  </div>
+                </article>
+              );
+            })
+          )}
+        </div>
+        <div className="scrollbar-subtle hidden overflow-x-auto md:block">
           <table className="w-full min-w-[1120px] border-collapse text-left">
             <thead className="bg-secondary/45 text-[9px] uppercase tracking-[0.09em] text-muted-foreground">
               <tr>

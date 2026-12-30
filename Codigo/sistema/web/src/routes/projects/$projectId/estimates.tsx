@@ -125,16 +125,16 @@ function EstimatesPage() {
             {pending.map((t) => {
               const d = drafts[t.id] ?? { to: "1", tm: "2", tp: "4" };
               return (
-                <div key={t.id} className="flex flex-wrap items-center gap-3 p-4">
+                <div key={t.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium">{t.external_key} {t.title_sanitized}</div>
+                    <div className="break-words text-sm font-medium sm:truncate">{t.external_key} {t.title_sanitized}</div>
                     <div className="font-mono text-[10px] text-warning">Aguardando estimativa PERT</div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Input className="h-8 w-16 font-mono text-xs" type="number" step="0.5" min="0.5" value={d.to} onChange={(e) => setDrafts((p) => ({ ...p, [t.id]: { ...d, to: e.target.value } }))} aria-label="Otimista" />
-                    <Input className="h-8 w-16 font-mono text-xs" type="number" step="0.5" min="0.5" value={d.tm} onChange={(e) => setDrafts((p) => ({ ...p, [t.id]: { ...d, tm: e.target.value } }))} aria-label="Provável" />
-                    <Input className="h-8 w-16 font-mono text-xs" type="number" step="0.5" min="0.5" value={d.tp} onChange={(e) => setDrafts((p) => ({ ...p, [t.id]: { ...d, tp: e.target.value } }))} aria-label="Pessimista" />
-                    <Button size="sm" disabled={!canManage} onClick={() => void saveEstimate(t.id)}>Salvar</Button>
+                  <div className="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:items-center">
+                    <Input className="h-10 w-full min-w-0 font-mono text-base sm:h-8 sm:w-16 sm:text-xs" type="number" step="any" min="0.01" value={d.to} onChange={(e) => setDrafts((p) => ({ ...p, [t.id]: { ...d, to: e.target.value } }))} aria-label="Otimista" placeholder="t_o" />
+                    <Input className="h-10 w-full min-w-0 font-mono text-base sm:h-8 sm:w-16 sm:text-xs" type="number" step="any" min="0.01" value={d.tm} onChange={(e) => setDrafts((p) => ({ ...p, [t.id]: { ...d, tm: e.target.value } }))} aria-label="Provável" placeholder="t_m" />
+                    <Input className="h-10 w-full min-w-0 font-mono text-base sm:h-8 sm:w-16 sm:text-xs" type="number" step="any" min="0.01" value={d.tp} onChange={(e) => setDrafts((p) => ({ ...p, [t.id]: { ...d, tp: e.target.value } }))} aria-label="Pessimista" placeholder="t_p" />
+                    <Button size="sm" className="col-span-3 h-10 w-full sm:h-8 sm:w-auto" disabled={!canManage} onClick={() => void saveEstimate(t.id)}>Salvar</Button>
                   </div>
                 </div>
               );

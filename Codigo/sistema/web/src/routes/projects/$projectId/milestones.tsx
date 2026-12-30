@@ -56,12 +56,22 @@ function MilestonesPage() {
                     {g.done_tasks}/{g.total_tasks} concluídas ({pct}%) {g.needs_estimate > 0 ? `· ${g.needs_estimate} sem estimativa` : ""}
                   </div>
                 </div>
-                <div className="mt-2 h-2 overflow-hidden rounded-full bg-secondary">
-                  <div className="h-full bg-primary transition-all" style={{ width: `${pct}%` }} />
-                </div>
+                <svg
+                  className="mt-2 h-2 w-full overflow-hidden rounded-full"
+                  viewBox="0 0 100 6"
+                  preserveAspectRatio="none"
+                  role="progressbar"
+                  aria-valuenow={pct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={`Progresso do marco ${g.name}: ${pct}%`}
+                >
+                  <rect width="100" height="6" rx="3" fill="var(--secondary)" />
+                  <rect width={pct} height="6" rx="3" fill="var(--primary)" />
+                </svg>
                 <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                   {g.tasks.map((t) => (
-                    <div key={t.id} className="truncate rounded-md border px-2.5 py-1.5 text-xs">
+                    <div key={t.id} className="min-w-0 truncate rounded-md border px-2.5 py-1.5 text-xs">
                       <span className="font-mono text-muted-foreground">{t.external_key}</span> {t.title_sanitized}
                     </div>
                   ))}

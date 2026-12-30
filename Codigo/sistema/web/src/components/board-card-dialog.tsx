@@ -216,7 +216,7 @@ export function BoardCardDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100vw-2rem)] max-w-xl max-h-[90vh] flex flex-col overflow-hidden p-5 sm:p-6">
-        <DialogHeader className="min-w-0 shrink-0 pr-6">
+        <DialogHeader className="min-w-0 shrink-0 pr-12">
           <div className="flex flex-wrap items-center gap-2">
             <CardKindHeader item={item} />
             {!canWrite && <span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] text-muted-foreground">Somente leitura</span>}
@@ -229,7 +229,7 @@ export function BoardCardDialog({
         <div className="flex flex-wrap items-center gap-2 border-b pb-3">
           {canWrite && statusFieldId && columns.length > 0 && (
             <Select value={item.status_option_id || undefined} onValueChange={(val) => onMoveColumn(item, val)}>
-              <SelectTrigger size="sm" aria-label="Alterar coluna do cartão" className="w-44 bg-background text-xs">
+              <SelectTrigger size="sm" aria-label="Alterar coluna do cartão" className="h-10 w-full bg-background text-base sm:h-8 sm:w-44 sm:text-xs">
                 <SelectValue placeholder="Sem coluna" />
               </SelectTrigger>
               <SelectContent>
@@ -255,11 +255,11 @@ export function BoardCardDialog({
           <form onSubmit={handleSaveText} className="space-y-3">
             <div className="space-y-1.5">
               <Label htmlFor="card-edit-title" className="text-xs">Título</Label>
-              <Input id="card-edit-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} required className="text-xs" />
+              <Input id="card-edit-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} required className="text-base sm:text-xs" />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="card-edit-body" className="text-xs">Descrição</Label>
-              <Textarea id="card-edit-body" value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} rows={4} className="text-xs" placeholder="Exibida em texto puro sem execução de HTML." />
+              <Textarea id="card-edit-body" value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} rows={4} className="text-base sm:text-xs" placeholder="Exibida em texto puro sem execução de HTML." />
             </div>
             <div className="flex justify-end">
               <Button type="submit" size="sm" disabled={savingText || !title.trim()} className="gap-1.5">
@@ -304,17 +304,17 @@ export function BoardCardDialog({
               <form onSubmit={handleSavePert} className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
                 <div className="space-y-1">
                   <Label htmlFor="pert-to" className="text-[10px] text-muted-foreground">Otimista (t_o)</Label>
-                  <Input id="pert-to" type="number" step="any" min="0.01" value={tO} onChange={(e) => setTO(e.target.value)} className="h-8 font-mono text-xs" />
+                  <Input id="pert-to" type="number" step="any" min="0.01" value={tO} onChange={(e) => setTO(e.target.value)} className="h-10 font-mono text-base sm:h-8 sm:text-xs" />
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="pert-tm" className="text-[10px] text-muted-foreground">Provável (t_m)</Label>
-                  <Input id="pert-tm" type="number" step="any" min="0.01" value={tM} onChange={(e) => setTM(e.target.value)} className="h-8 font-mono text-xs" />
+                  <Input id="pert-tm" type="number" step="any" min="0.01" value={tM} onChange={(e) => setTM(e.target.value)} className="h-10 font-mono text-base sm:h-8 sm:text-xs" />
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="pert-tp" className="text-[10px] text-muted-foreground">Pessimista (t_p)</Label>
-                  <Input id="pert-tp" type="number" step="any" min="0.01" value={tP} onChange={(e) => setTP(e.target.value)} className="h-8 font-mono text-xs" />
+                  <Input id="pert-tp" type="number" step="any" min="0.01" value={tP} onChange={(e) => setTP(e.target.value)} className="h-10 font-mono text-base sm:h-8 sm:text-xs" />
                 </div>
-                <Button type="submit" size="sm" disabled={savingPert} className="col-span-3 h-8 sm:col-span-1">
+                <Button type="submit" size="sm" disabled={savingPert} className="col-span-3 h-10 sm:col-span-1 sm:h-8">
                   {savingPert ? "Salvando…" : "Salvar PERT"}
                 </Button>
               </form>

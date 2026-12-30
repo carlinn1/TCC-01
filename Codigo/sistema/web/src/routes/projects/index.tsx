@@ -132,8 +132,8 @@ function ProjectsPage() {
       )}
 
       <Dialog open={projectToDelete !== null} onOpenChange={(open) => { if (!open && !deleting) setProjectToDelete(null); }}>
-        <DialogContent className="w-[calc(100%-2rem)] rounded-xl sm:max-w-md">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl p-5 sm:max-w-md sm:p-6">
+          <DialogHeader className="min-w-0 shrink-0 pr-12 text-left">
             <DialogTitle className="flex items-center gap-2 text-base">
               <AlertTriangle className="h-4 w-4 text-destructive" />
               {projectToDelete?.action === "leave" ? "Sair do projeto" : "Excluir projeto"}

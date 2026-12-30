@@ -125,7 +125,7 @@ function AssistantPage() {
           <label className="grid gap-1.5 text-sm font-medium">
             Provedor
             <select
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+              className="h-10 w-full min-w-0 rounded-md border bg-background px-3 text-base focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 sm:h-9 sm:text-sm"
               value={providerId}
               onChange={(event) => {
                 const nextProvider = catalog?.providers.find((item) => item.id === event.target.value);
@@ -145,7 +145,7 @@ function AssistantPage() {
           <label className="grid gap-1.5 text-sm font-medium">
             Modelo
             <select
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+              className="h-10 w-full min-w-0 rounded-md border bg-background px-3 text-base focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 sm:h-9 sm:text-sm"
               value={modelId}
               onChange={(event) => setModelId(event.target.value)}
               disabled={!provider}

@@ -80,3 +80,55 @@ func TestProfileUpdateMassAssignmentAvatarAndIDOR(t *testing.T) {
 		t.Fatalf("expected 201 when assigning role by github_username, got %d: %s", ghAssign.Code, ghAssign.Body.String())
 	}
 }
+
+func TestDisplayNameSanitizationValidationAndSyncGitHubName(t *testing.T) {
+	srv, _ := setupOAuthTestServer(t, true, true)
+
+	// BDD-04: control/bidi-only and >120 runes rejected with 400 on register and PATCH /users/me
+	if r := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"\u202e\x07","email":"bad1@unb.br","password":"strongPassword123"}`}); r.Code != http.StatusBadRequest {
+		t.Fatalf("register with bidi/control-only name expected 400, got %d", r.Code)
+	}
+	if r := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"` + strings.Repeat("a", 121) + `","email":"bad2@unb.br","password":"strongPassword123"}`}); r.Code != http.StatusBadRequest {
+		t.Fatalf("register with >120 rune name expected 400, got %d", r.Code)
+	}
+
+	reg := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/register", "", `{"name":"  Alice\u202e  ","email":"alice2@unb.br","password":"strongPassword123"}`})
+	if reg.Code != http.StatusCreated || !strings.Contains(reg.Body.String(), `"name":"Alice"`) {
+		t.Fatalf("expected sanitized name Alice on register, got %d: %s", reg.Code, reg.Body.String())
+	}
+	var sess struct{ Token string `json:"token"` }
+	_ = json.Unmarshal(reg.Body.Bytes(), &sess)
+
+	if r := doJSON(srv, jsonReq{http.MethodPatch, "/api/v1/users/me", sess.Token, `{"name":"\u202e\x07"}`}); r.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH with bidi/control-only name expected 400, got %d", r.Code)
+	}
+	if r := doJSON(srv, jsonReq{http.MethodPatch, "/api/v1/users/me", sess.Token, `{"name":"` + strings.Repeat("b", 121) + `"}`}); r.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH with >120 rune name expected 400, got %d", r.Code)
+	}
+
+	// BDD-01: valid PATCH persists and GET /auth/me returns updated sanitized name
+	if r := doJSON(srv, jsonReq{http.MethodPatch, "/api/v1/users/me", sess.Token, `{"name":"Alice\u200b Silva"}`}); r.Code != http.StatusOK {
+		t.Fatalf("valid PATCH expected 200, got %d: %s", r.Code, r.Body.String())
+	}
+	me := doJSON(srv, jsonReq{http.MethodGet, "/api/v1/auth/me", sess.Token, ""})
+	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"name":"Alice Silva"`) {
+		t.Fatalf("GET /auth/me expected persisted Alice Silva, got %d: %s", me.Code, me.Body.String())
+	}
+
+	// BDD-03: sync-github-name without connected GitHub -> 400
+	if r := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/users/me/sync-github-name", sess.Token, ""}); r.Code != http.StatusBadRequest {
+		t.Fatalf("sync-github-name without connection expected 400, got %d", r.Code)
+	}
+
+	// Connect GitHub and test sync-github-name success
+	cStart := doJSON(srv, jsonReq{http.MethodGet, "/api/v1/auth/oauth/github/start?mode=connect", sess.Token, ""})
+	var cBody struct{ State string `json:"state"` }
+	_ = json.Unmarshal(cStart.Body.Bytes(), &cBody)
+	if r := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/auth/oauth/github/exchange", sess.Token, `{"code":"c1","state":"` + cBody.State + `"}`}); r.Code != http.StatusOK {
+		t.Fatalf("connect failed: %d %s", r.Code, r.Body.String())
+	}
+	synced := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/users/me/sync-github-name", sess.Token, ""})
+	if synced.Code != http.StatusOK || !strings.Contains(synced.Body.String(), `"name":"Carlos Silva"`) {
+		t.Fatalf("sync-github-name expected Carlos Silva, got %d: %s", synced.Code, synced.Body.String())
+	}
+}

@@ -507,11 +507,11 @@ function BoardsPage() {
         />
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card px-3.5 py-3 sm:px-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Quadro</span>
               <Select value={activeBoard.id} onValueChange={setSelectedBoardId}>
-                <SelectTrigger size="sm" aria-label="Selecionar quadro" className="w-auto min-w-[200px] bg-background text-xs font-medium">
+                <SelectTrigger size="sm" aria-label="Selecionar quadro" className="h-10 min-w-0 flex-1 bg-background text-base font-medium sm:h-8 sm:w-auto sm:min-w-[200px] sm:flex-none sm:text-xs">
                   <SelectValue placeholder="Selecione um quadro" />
                 </SelectTrigger>
                 <SelectContent>
@@ -521,8 +521,8 @@ function BoardsPage() {
                 </SelectContent>
               </Select>
               {isManager && (
-                <Button type="button" variant="outline" size="icon" className="h-8 w-8" aria-label="Configurar quadro" title="Configurar quadro" onClick={() => setSettingsOpen(true)}>
-                  <Settings className="h-3.5 w-3.5" />
+                <Button type="button" variant="outline" size="icon" className="h-10 w-10 shrink-0 sm:h-8 sm:w-8" aria-label="Configurar quadro" title="Configurar quadro" onClick={() => setSettingsOpen(true)}>
+                  <Settings className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                 </Button>
               )}
               {boardExternalUrl && (
@@ -535,7 +535,7 @@ function BoardsPage() {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
               <div className="flex flex-wrap gap-1 rounded-lg border bg-background/60 p-0.5">
                 {(Object.keys(FILTER_LABELS) as CardTypeFilter[]).map((key) => (
                   <Button
@@ -543,24 +543,24 @@ function BoardsPage() {
                     type="button"
                     size="sm"
                     variant={cardTypeFilter === key ? "default" : "ghost"}
-                    className="h-7 px-2.5 text-[11px]"
+                    className="h-8 flex-1 px-2 text-[11px] sm:h-7 sm:flex-none sm:px-2.5"
                     onClick={() => setCardTypeFilter(key)}
                   >
                     {FILTER_LABELS[key]}
                   </Button>
                 ))}
               </div>
-              <div className="relative w-44 sm:w-52">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+              <div className="relative w-full min-w-0 sm:w-52">
+                <Search className="pointer-events-none absolute left-2.5 top-3 h-3.5 w-3.5 text-muted-foreground sm:top-2" />
                 <Input
                   value={cardQuery}
                   onChange={(e) => setCardQuery(e.target.value)}
                   placeholder="Buscar cartão…"
-                  className="h-8 bg-background pl-8 text-xs"
+                  className="h-10 w-full min-w-0 bg-background pl-8 text-base sm:h-8 sm:text-xs"
                 />
               </div>
               {canWrite && (
-                <Button type="button" size="sm" variant="outline" onClick={() => openAddDialogForColumn(undefined)} className="gap-1.5">
+                <Button type="button" size="sm" variant="outline" onClick={() => openAddDialogForColumn(undefined)} className="h-10 w-full gap-1.5 sm:h-8 sm:w-auto">
                   <Plus className="h-3.5 w-3.5" />
                   Adicionar item
                 </Button>
@@ -568,7 +568,20 @@ function BoardsPage() {
             </div>
           </div>
 
-          <div className="scrollbar-subtle flex flex-1 gap-4 overflow-x-auto pb-4">
+          <div className="flex gap-1.5 overflow-x-auto pb-1 md:hidden" aria-label="Atalhos de coluna">
+            {boardColumns.map((col) => (
+              <a
+                key={col.id}
+                href={`#kanban-col-${encodeURIComponent(col.id)}`}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-[11px] font-medium text-foreground"
+              >
+                <span className={cn("h-2 w-2 rounded-full", COLUMN_COLOR_DOT[col.color ?? ""] ?? "bg-emerald-400")} />
+                <span>{col.name}</span>
+              </a>
+            ))}
+          </div>
+
+          <div className="scrollbar-subtle flex flex-1 snap-x snap-mandatory gap-4 overflow-x-auto pb-4">
             {boardColumns.map((col) => {
               const colItems = col.isUngrouped ? ungroupedItems : filteredItems.filter((it) => it.status_option_id === col.id);
               const isDropTarget = dropColId === col.id && !col.isUngrouped;
@@ -578,6 +591,7 @@ function BoardsPage() {
               return (
                 <section
                   key={col.id}
+                  id={`kanban-col-${encodeURIComponent(col.id)}`}
                   aria-label={`Coluna ${col.name}`}
                   onDragOver={(e) => {
                     if (!canWrite || col.isUngrouped) return;
@@ -593,7 +607,7 @@ function BoardsPage() {
                     onDropColumn(e, col.id);
                   }}
                   className={cn(
-                    "flex min-h-[420px] min-w-[300px] flex-1 flex-col rounded-xl border border-t-2 bg-card/60 p-3 transition-colors md:min-h-[calc(100vh-23rem)]",
+                    "flex min-h-[420px] w-[86vw] shrink-0 snap-center flex-col rounded-xl border border-t-2 bg-card/60 p-3 transition-colors sm:w-[320px] md:min-h-[calc(100vh-23rem)] lg:w-auto lg:min-w-[300px] lg:flex-1",
                     topClass,
                     isDropTarget && "border-emerald-500/60 bg-emerald-500/5 ring-1 ring-emerald-500/40",
                   )}
