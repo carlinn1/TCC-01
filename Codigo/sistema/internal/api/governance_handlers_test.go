@@ -21,6 +21,7 @@ func TestGovernanceProposalDecisionRBACAndSHA256AuditChain(t *testing.T) {
 	doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p-gov/members", sMgr.Token, `{"email":"gdev@unb.br","role":"DEVELOPER"}`})
 
 	// Seed a Cat. 2 proposal via AI analyze what_if
+	srv.aiClient = staticAIAgent(`{"action_type":"UPDATE_PROJECT_BASELINE","summary_text":"Revisar baseline"}`)
 	aiRec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p-gov/ai/analyze", sMgr.Token, `{"mode":"what_if"}`})
 	if aiRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on ai what_if, got %d: %s", aiRec.Code, aiRec.Body.String())
@@ -34,13 +35,13 @@ func TestGovernanceProposalDecisionRBACAndSHA256AuditChain(t *testing.T) {
 	}
 
 	// DEVELOPER blocked with 403 (GF-01)
-	devDec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p-gov/proposals/" + props[0].ID + "/decide", sDev.Token, `{"decision":"APPROVED","justification":"ok"}`})
+	devDec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p-gov/proposals/" + props[0].ID + "/decide", sDev.Token, `{"decision":"APPROVED","confirmed":true,"justification":"baseline ok"}`})
 	if devDec.Code != http.StatusForbidden {
 		t.Fatalf("GF-01 violation: expected 403 for DEVELOPER deciding proposal, got %d", devDec.Code)
 	}
 
 	// MANAGER approves -> 200 + SHA-256 audit chain verifiable (GF-02)
-	mgrDec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p-gov/proposals/" + props[0].ID + "/decide", sMgr.Token, `{"decision":"APPROVED","justification":"baseline ok"}`})
+	mgrDec := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/p-gov/proposals/" + props[0].ID + "/decide", sMgr.Token, `{"decision":"APPROVED","confirmed":true,"justification":"baseline ok"}`})
 	if mgrDec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for MANAGER approval, got %d: %s", mgrDec.Code, mgrDec.Body.String())
 	}

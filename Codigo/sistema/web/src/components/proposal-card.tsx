@@ -10,49 +10,71 @@ import { Textarea } from "@/components/ui/textarea";
 import { ProposalStatusBadge, showError } from "@/components/common";
 import { useDemo } from "@/lib/demo-store";
 import { approvalBlockReason, requiresDoubleConfirmation } from "@/lib/governance";
-import { actionLabels, formatDateTime, formatDelta, formatNumber } from "@/lib/format";
+import { actionLabels, formatDateTime, formatDelta } from "@/lib/format";
 import type { Project, Proposal, Task } from "@/lib/demo-types";
 import { cn } from "@/lib/utils";
 
-function Delta({ value, suffix = " d.u.", inverse = false }: { value: number; suffix?: string; inverse?: boolean }) {
+function renderDecisionHint(manager: boolean, blockReason: string | null) {
+  if (!manager) {
+    return <span className="flex items-center gap-1.5"><LockKeyhole className="h-3.5 w-3.5" />Somente MANAGER pode decidir esta proposta.</span>;
+  }
+  if (blockReason) return <span>{blockReason}</span>;
+  return <span className="flex items-center gap-1.5 text-success"><Check className="h-3.5 w-3.5" />Travas de segurança verificadas.</span>;
+}
+
+function deltaToneClass(value: number, inverse: boolean): string {
+  if (value === 0) return "bg-secondary text-muted-foreground";
   const favorable = inverse ? value > 0 : value < 0;
+  return favorable ? "bg-success-soft text-success" : "bg-danger-soft text-destructive";
+}
+
+function Delta({ value, suffix = " d.u.", inverse = false }: { value: number; suffix?: string; inverse?: boolean }) {
   return (
-    <span className={cn(
-      "inline-flex rounded-md px-2 py-1 font-mono text-xs font-semibold tabular-nums",
-      value === 0 ? "bg-secondary text-muted-foreground" : favorable ? "bg-success-soft text-success" : "bg-danger-soft text-destructive",
-    )}>
+    <span className={cn("inline-flex rounded-md px-2 py-1 font-mono text-xs font-semibold tabular-nums", deltaToneClass(value, inverse))}>
       {formatDelta(value, suffix)}
     </span>
   );
 }
 
+/**
+ * Renderiza o cartão de aprovação Categoria 2 com diff estruturado, deltas CRN e racional isolado em texto puro.
+ */
 export function ProposalCard({ proposal, project, tasks }: { proposal: Proposal; project: Project; tasks: Task[] }) {
-  const { approveProposal, rejectProposal } = useDemo();
+  const { approveProposal, rejectProposal, loadProjectDetails, refreshProjects } = useDemo();
   const [confirmed, setConfirmed] = useState(false);
   const [justification, setJustification] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const id = useId();
   const role = project.userRole ?? "AUDITOR";
   const isStale = proposal.status === "STALE" || proposal.baseStateVersion < project.stateVersion;
-  const needsDoubleConfirmation = requiresDoubleConfirmation(proposal, project.scenario?.p85 ?? 0);
+  const needsDoubleConfirmation = Boolean(proposal.requiresDoubleConfirm) || requiresDoubleConfirmation(proposal, project.scenario?.p85 ?? 0);
   const blockReason = approvalBlockReason(proposal, project.stateVersion, project.scenario?.p85 ?? 0, role, confirmed, justification);
   const actionable = proposal.status === "PENDING_APPROVAL" || proposal.status === "STALE";
   const manager = role === "MANAGER";
 
-  const approve = () => {
+  const approve = async () => {
+    setSubmitting(true);
     try {
-      approveProposal(proposal.id, confirmed, justification);
+      await approveProposal(proposal.id, confirmed, justification);
       toast.success("Alteração aprovada. A linha de base avançou e o cenário foi marcado para nova simulação.");
     } catch (error) {
+      await Promise.all([refreshProjects(), loadProjectDetails(project.id)]).catch(() => {});
       showError(error);
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const reject = () => {
+  const reject = async () => {
+    setSubmitting(true);
     try {
-      rejectProposal(proposal.id);
+      await rejectProposal(proposal.id);
       toast.success("Proposta rejeitada. Nenhum parâmetro do projeto foi alterado.");
     } catch (error) {
+      await loadProjectDetails(project.id).catch(() => {});
       showError(error);
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -156,7 +178,7 @@ export function ProposalCard({ proposal, project, tasks }: { proposal: Proposal;
                 return (
                   <div key={impact.taskId} className="flex items-center justify-between gap-3 text-xs">
                     <span className="truncate">{task?.externalKey ?? impact.taskId} · {task?.titleSanitized ?? "Tarefa afetada"}</span>
-                    <Delta value={impact.delta} suffix=" p.p." />
+                    <Delta value={impact.delta * 100} suffix=" p.p." />
                   </div>
                 );
               })}
@@ -169,12 +191,12 @@ export function ProposalCard({ proposal, project, tasks }: { proposal: Proposal;
       {actionable && needsDoubleConfirmation && (
         <div className="border-t bg-danger-soft/35 p-5">
           <div className="flex items-start gap-3">
-            <Checkbox id={`${id}-confirm`} checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} disabled={!manager || isStale} />
+            <Checkbox id={`${id}-confirm`} checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} disabled={!manager || isStale || submitting} />
             <div className="min-w-0 flex-1">
               <Label htmlFor={`${id}-confirm`} className="cursor-pointer text-xs font-semibold leading-5">Dupla confirmação: revisei o diff e aceito alterar a linha de base.</Label>
               <div className="mt-3">
                 <Label htmlFor={`${id}-justification`} className="text-[11px] text-muted-foreground">Justificativa obrigatória do gerente</Label>
-                <Textarea id={`${id}-justification`} value={justification} onChange={(event) => setJustification(event.target.value)} disabled={!manager || isStale} placeholder="Registre a evidência e o motivo desta decisão (mínimo de 10 caracteres)." className="mt-2 min-h-20 bg-card text-xs" />
+                <Textarea id={`${id}-justification`} value={justification} onChange={(event) => setJustification(event.target.value)} disabled={!manager || isStale || submitting} placeholder="Registre a evidência e o motivo desta decisão (mínimo de 10 caracteres)." className="mt-2 min-h-20 bg-card text-base sm:text-sm" />
               </div>
             </div>
           </div>
@@ -198,11 +220,11 @@ export function ProposalCard({ proposal, project, tasks }: { proposal: Proposal;
       {actionable && (
         <footer className="flex flex-col gap-3 border-t bg-secondary/25 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="text-[11px] text-muted-foreground">
-            {!manager ? <span className="flex items-center gap-1.5"><LockKeyhole className="h-3.5 w-3.5" />Somente MANAGER pode decidir esta proposta.</span> : blockReason ? <span>{blockReason}</span> : <span className="flex items-center gap-1.5 text-success"><Check className="h-3.5 w-3.5" />Travas de segurança verificadas.</span>}
+            {renderDecisionHint(manager, blockReason)}
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={reject} disabled={!manager || proposal.status === "APPROVED" || proposal.status === "REJECTED"}><X />Rejeitar proposta</Button>
-            <Button size="sm" onClick={approve} disabled={blockReason !== null} title={blockReason ?? "Aprovar alteração"}>Aprovar alteração na linha de base<ChevronRight /></Button>
+            <Button variant="outline" size="sm" className="min-h-[44px] sm:min-h-0" onClick={() => void reject()} disabled={!manager || submitting || proposal.status === "APPROVED" || proposal.status === "REJECTED"}><X />Rejeitar proposta</Button>
+            <Button size="sm" className="min-h-[44px] sm:min-h-0" onClick={() => void approve()} disabled={submitting || blockReason !== null} title={blockReason ?? "Aprovar alteração"}>Aprovar alteração na linha de base<ChevronRight /></Button>
           </div>
         </footer>
       )}

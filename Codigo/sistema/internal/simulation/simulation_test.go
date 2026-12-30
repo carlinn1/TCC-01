@@ -73,11 +73,11 @@ func TestCRNOrderInvarianceAndRiskMitigation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompareCRN(permuted) failed: %v", err)
 	}
-	if sameDiff.DeltaMeanF != 0 || sameDiff.DeltaP85 != 0 {
+	if sameDiff.DeltaMeanF != 0 || sameDiff.DeltaP85 != 0 || sameDiff.DeltaCritIndices["T3"] != 0 {
 		t.Fatalf("CRN must be order-invariant, got %+v", sameDiff)
 	}
 
-	// Mitigating R1 must reduce MeanF and P85
+	// Mitigating R1 must reduce MeanF, P85, and T3 criticality
 	mitigatedCfg := baseCfg
 	mitigatedCfg.Risks = nil
 	diff, err := CompareCRN(baseCfg, mitigatedCfg)
@@ -86,6 +86,9 @@ func TestCRNOrderInvarianceAndRiskMitigation(t *testing.T) {
 	}
 	if diff.DeltaMeanF >= 0 || diff.DeltaP85 >= 0 {
 		t.Fatalf("expected negative deltas after mitigating R1, got %+v", diff)
+	}
+	if diff.DeltaCritIndices["T3"] >= 0 {
+		t.Fatalf("expected negative DeltaCritIndices for T3 after mitigating R1, got %+v", diff.DeltaCritIndices)
 	}
 }
 

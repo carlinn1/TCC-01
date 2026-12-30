@@ -32,6 +32,7 @@ type Store struct {
 	projects      map[string]domain.Project
 	tasks         map[string][]domain.Task
 	deps          map[string][]domain.Dependency
+	risks         map[string][]domain.Risk
 	github        map[string]storedGitHubIntegration
 	proposals     map[string][]AIProposalRecord
 	draftRisks    map[string][]DraftRiskRecord
@@ -50,6 +51,7 @@ func NewStore() *Store {
 		projects:     make(map[string]domain.Project),
 		tasks:        make(map[string][]domain.Task),
 		deps:         make(map[string][]domain.Dependency),
+		risks:        make(map[string][]domain.Risk),
 		github:       make(map[string]storedGitHubIntegration),
 		proposals:    make(map[string][]AIProposalRecord),
 		draftRisks:   make(map[string][]DraftRiskRecord),

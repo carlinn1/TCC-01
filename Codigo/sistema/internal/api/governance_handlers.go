@@ -8,52 +8,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/carlinn1/tcc-sistema/internal/audit"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
+	"github.com/carlinn1/tcc-sistema/internal/domain"
+	"github.com/carlinn1/tcc-sistema/internal/governance"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
-func (s *Server) appendAuditEvent(ctx context.Context, in auditEventInput) (audit.LogEntry, error) {
-	if s.pg != nil {
-		return s.appendAuditEventPG(ctx, in)
-	}
-	return s.appendAuditEventMemory(in), nil
-}
-
-func (s *Server) appendAuditEventPG(ctx context.Context, in auditEventInput) (audit.LogEntry, error) {
-	entry := audit.LogEntry{
-		ProjectID: in.projectID, Timestamp: time.Now().UTC(),
-		ActorID: in.actorID, ActionType: in.actionType, PayloadCanonical: in.payloadCanonical,
-	}
-	if app, ok := s.pg.(auditAppender); ok {
-		seq, hash, err := app.AppendAuditLog(ctx, entry)
-		if err != nil {
-			return audit.LogEntry{}, err
-		}
-		entry.Seq, entry.Hash = seq, hash
-		return entry, nil
-	}
-	err := s.pg.InsertAuditLog(ctx, storage.AuditLogInput{
-		ProjectID: in.projectID, ActorID: in.actorID, ActionType: in.actionType, PayloadCanonical: in.payloadCanonical,
-	})
-	return entry, err
-}
-
-func (s *Server) appendAuditEventMemory(in auditEventInput) audit.LogEntry {
-	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
-	logs := s.store.auditLogs[in.projectID]
-	prevHash, seq := audit.GenesisHash, int64(1)
-	if len(logs) > 0 {
-		prevHash, seq = logs[len(logs)-1].Hash, logs[len(logs)-1].Seq+1
-	}
-	entry := audit.LogEntry{
-		ProjectID: in.projectID, Seq: seq, Timestamp: time.Now().UTC(),
-		ActorID: in.actorID, ActionType: in.actionType, PayloadCanonical: in.payloadCanonical, PrevHash: prevHash,
-	}
-	entry.Hash = audit.ComputeEntryHash(entry)
-	s.store.auditLogs[in.projectID] = append(logs, entry)
-	return entry
+type proposalDecisionCtx struct {
+	projectID      string
+	proposalID     string
+	actorID        string
+	currentVersion int64
+	meta           string
+	req            decideProposalReq
 }
 
 func (s *Server) requireManagerDecision(w http.ResponseWriter, r *http.Request) (string, auth.Claims, bool) {
@@ -78,6 +45,7 @@ func (s *Server) handleListProposals(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
+	s.expireGovernanceLazy(r.Context(), projectID)
 	if s.pg == nil {
 		s.store.mu.RLock()
 		out := append([]AIProposalRecord(nil), s.store.proposals[projectID]...)
@@ -104,34 +72,25 @@ func (s *Server) handleListProposals(w http.ResponseWriter, r *http.Request) {
 
 type decideProposalReq struct {
 	Decision      string `json:"decision"`
+	Confirmed     bool   `json:"confirmed"`
 	Justification string `json:"justification"`
 }
 
-func (s *Server) applyProposalDecision(ctx context.Context, in storage.ProposalDecisionInput) (AIProposalRecord, int, string) {
-	if s.pg != nil {
-		gp, ok := s.govStore()
-		if !ok {
-			return AIProposalRecord{}, http.StatusInternalServerError, "governance persistence unavailable"
-		}
-		rec, err := gp.DecideAIProposal(ctx, in)
-		if errors.Is(err, sql.ErrNoRows) {
-			return AIProposalRecord{}, http.StatusNotFound, "pending proposal not found"
-		}
-		if err != nil {
-			return AIProposalRecord{}, http.StatusInternalServerError, "failed to decide proposal"
-		}
-		return mapPGProposalToAPI(rec), 0, ""
+func validateProposalDoubleConfirm(prop AIProposalRecord, currentP85 float64, req decideProposalReq) string {
+	needs := prop.RequiresDoubleConfirm ||
+		prop.ActionType == "UPDATE_PROJECT_BASELINE" ||
+		prop.Warning != "" ||
+		governance.CheckCumulativeDrift(prop.DeltaP85, currentP85)
+	if !needs {
+		return ""
 	}
-	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
-	list := s.store.proposals[in.ProjectID]
-	for i := range list {
-		if list[i].ID == in.ProposalID {
-			list[i].Status = in.Decision
-			return list[i], 0, ""
-		}
+	if !req.Confirmed {
+		return "Dupla confirmação obrigatória para aprovar esta proposta."
 	}
-	return AIProposalRecord{}, http.StatusNotFound, "proposal not found"
+	if len(strings.TrimSpace(req.Justification)) < 10 {
+		return "Informe uma justificativa com pelo menos 10 caracteres."
+	}
+	return ""
 }
 
 func (s *Server) handleDecideProposal(w http.ResponseWriter, r *http.Request) {
@@ -149,13 +108,21 @@ func (s *Server) handleDecideProposal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "decision must be APPROVED or REJECTED")
 		return
 	}
-	proposalID := r.PathValue("proposalID")
-	updated, code, msg := s.applyProposalDecision(r.Context(), storage.ProposalDecisionInput{ProjectID: projectID, ProposalID: proposalID, Decision: decision})
+	pctx := proposalDecisionCtx{projectID: projectID, proposalID: r.PathValue("proposalID"), actorID: claims.Sub, req: req}
+	if decision == "REJECTED" {
+		s.rejectProposalFlow(w, r.Context(), pctx)
+		return
+	}
+	s.approveProposalFlow(w, r.Context(), pctx)
+}
+
+func (s *Server) rejectProposalFlow(w http.ResponseWriter, ctx context.Context, pctx proposalDecisionCtx) {
+	updated, code, msg := s.applyRejectProposal(ctx, storage.ProposalDecisionInput{ProjectID: pctx.projectID, ProposalID: pctx.proposalID, Decision: "REJECTED"})
 	if code != 0 {
 		writeErr(w, code, msg)
 		return
 	}
-	entry, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "PROPOSAL_" + decision, payloadCanonical: marshalCanonicalMeta(map[string]string{"proposal_id": proposalID, "decision": decision})})
+	entry, err := s.appendAuditEvent(ctx, auditEventInput{projectID: pctx.projectID, actorID: pctx.actorID, actionType: "PROPOSAL_REJECTED", payloadCanonical: marshalCanonicalMeta(map[string]string{"proposal_id": pctx.proposalID, "decision": "REJECTED"})})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
 		return
@@ -163,96 +130,191 @@ func (s *Server) handleDecideProposal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"proposal": updated, "audit_entry": entry})
 }
 
-func (s *Server) handleListDraftRisks(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("projectID")
-	if !s.isProjectMember(r, projectID) {
-		writeErr(w, http.StatusForbidden, "not a member of this project")
+func (s *Server) applyRejectProposal(ctx context.Context, in storage.ProposalDecisionInput) (AIProposalRecord, int, string) {
+	if s.pg != nil {
+		gp, ok := s.govStore()
+		if !ok {
+			return AIProposalRecord{}, http.StatusInternalServerError, "governance persistence unavailable"
+		}
+		rec, err := gp.DecideAIProposal(ctx, in)
+		if errors.Is(err, sql.ErrNoRows) {
+			return AIProposalRecord{}, http.StatusNotFound, "pending proposal not found"
+		}
+		if err != nil {
+			return AIProposalRecord{}, http.StatusInternalServerError, "failed to reject proposal"
+		}
+		return mapPGProposalToAPI(rec), 0, ""
+	}
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	for i := range s.store.proposals[in.ProjectID] {
+		item := &s.store.proposals[in.ProjectID][i]
+		if item.ID == in.ProposalID && item.Status == "PENDING_APPROVAL" {
+			item.Status = "REJECTED"
+			return *item, 0, ""
+		}
+	}
+	return AIProposalRecord{}, http.StatusNotFound, "pending proposal not found"
+}
+
+func (s *Server) loadProposalForApproval(w http.ResponseWriter, ctx context.Context, pctx proposalDecisionCtx) (govProjectSnapshot, AIProposalRecord, bool) {
+	snap, err := s.loadGovSnapshot(ctx, pctx.projectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to load project")
+		return govProjectSnapshot{}, AIProposalRecord{}, false
+	}
+	prop, found, err := s.findProposalByID(ctx, pctx.projectID, pctx.proposalID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to load proposal")
+		return govProjectSnapshot{}, AIProposalRecord{}, false
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, "pending proposal not found")
+		return govProjectSnapshot{}, AIProposalRecord{}, false
+	}
+	return snap, prop, true
+}
+
+func (s *Server) approveProposalFlow(w http.ResponseWriter, ctx context.Context, pctx proposalDecisionCtx) {
+	snap, prop, ok := s.loadProposalForApproval(w, ctx, pctx)
+	if !ok {
 		return
 	}
-	if s.pg == nil {
-		s.store.mu.RLock()
-		out := append([]DraftRiskRecord(nil), s.store.draftRisks[projectID]...)
-		s.store.mu.RUnlock()
-		writeJSON(w, http.StatusOK, nonNilSlice(out))
+	if prop.Status != "PENDING_APPROVAL" {
+		writeErr(w, http.StatusConflict, "Esta proposta não está mais pendente.")
 		return
 	}
+	if prop.BaseStateVersion != snap.project.StateVersion {
+		pctx.currentVersion = snap.project.StateVersion
+		s.markAndRespondStaleProposal(w, ctx, pctx)
+		return
+	}
+	if msg := validateProposalDoubleConfirm(prop, snap.baseline.P85, pctx.req); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	pctx.meta = marshalCanonicalMeta(map[string]string{"proposal_id": pctx.proposalID, "decision": "APPROVED", "justification": strings.TrimSpace(pctx.req.Justification)})
+	if s.pg != nil {
+		s.approveProposalPG(w, ctx, storage.ApplyProposalInput{ProjectID: pctx.projectID, ProposalID: pctx.proposalID, ActorID: pctx.actorID, NewRiskID: newUUIDv4(), PayloadCanonical: pctx.meta})
+		return
+	}
+	s.approveProposalMemory(w, ctx, pctx)
+}
+
+func (s *Server) findProposalByID(ctx context.Context, projectID, proposalID string) (AIProposalRecord, bool, error) {
+	if s.pg != nil {
+		return s.findProposalByIDPG(ctx, projectID, proposalID)
+	}
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	for _, p := range s.store.proposals[projectID] {
+		if p.ID == proposalID {
+			return p, true, nil
+		}
+	}
+	return AIProposalRecord{}, false, nil
+}
+
+func (s *Server) findProposalByIDPG(ctx context.Context, projectID, proposalID string) (AIProposalRecord, bool, error) {
+	gp, ok := s.govStore()
+	if !ok {
+		return AIProposalRecord{}, false, errors.New("governance persistence unavailable")
+	}
+	rows, err := gp.ListAIProposals(ctx, projectID)
+	if err != nil {
+		return AIProposalRecord{}, false, err
+	}
+	for _, r := range rows {
+		if r.ID == proposalID {
+			return mapPGProposalToAPI(r), true, nil
+		}
+	}
+	return AIProposalRecord{}, false, nil
+}
+
+func (s *Server) approveProposalPG(w http.ResponseWriter, ctx context.Context, in storage.ApplyProposalInput) {
 	gp, ok := s.govStore()
 	if !ok {
 		writeErr(w, http.StatusInternalServerError, "governance persistence unavailable")
 		return
 	}
-	rows, err := gp.ListDraftRisks(r.Context(), projectID)
+	rec, err := gp.ApplyApprovedProposalTx(ctx, in)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed to load draft risks")
+		writeApproveProposalErr(w, err)
 		return
 	}
-	out := make([]DraftRiskRecord, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, mapPGDraftToAPI(row))
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, map[string]any{"proposal": mapPGProposalToAPI(rec)})
 }
 
-type decideDraftReq struct {
-	Decision string `json:"decision"`
+func writeApproveProposalErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, storage.ErrProposalStale):
+		writeErr(w, http.StatusConflict, "Estado do projeto avançou — proposta marcada como STALE. Reexecute a simulação what-if antes de aprovar.")
+	case errors.Is(err, storage.ErrProposalExpired):
+		writeErr(w, http.StatusConflict, "Esta proposta expirou e não pode mais ser aprovada.")
+	case errors.Is(err, storage.ErrDAGCycle):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, sql.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "pending proposal not found")
+	default:
+		writeErr(w, http.StatusInternalServerError, "failed to apply approved proposal")
+	}
 }
 
-func (s *Server) applyDraftDecision(ctx context.Context, in storage.DraftDecisionInput) (DraftRiskRecord, int, string) {
-	if s.pg != nil {
-		gp, ok := s.govStore()
-		if !ok {
-			return DraftRiskRecord{}, http.StatusInternalServerError, "governance persistence unavailable"
-		}
-		rec, err := gp.DecideDraftRisk(ctx, in)
-		if errors.Is(err, sql.ErrNoRows) {
-			return DraftRiskRecord{}, http.StatusNotFound, "draft risk not found"
-		}
-		if err != nil {
-			return DraftRiskRecord{}, http.StatusInternalServerError, "failed to decide draft risk"
-		}
-		return mapPGDraftToAPI(rec), 0, ""
-	}
+func (s *Server) applyMemoryProposalApproval(pctx proposalDecisionCtx) (AIProposalRecord, int, string) {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	list := s.store.draftRisks[in.ProjectID]
+	proj := s.store.projects[pctx.projectID]
+	list := s.store.proposals[pctx.projectID]
+	idx := -1
 	for i := range list {
-		if list[i].ID == in.DraftID {
-			list[i].Status = in.Decision
-			return list[i], 0, ""
+		if list[i].ID == pctx.proposalID && list[i].Status == "PENDING_APPROVAL" {
+			idx = i
+			break
 		}
 	}
-	return DraftRiskRecord{}, http.StatusNotFound, "draft risk not found"
+	if idx < 0 {
+		return AIProposalRecord{}, http.StatusNotFound, "pending proposal not found"
+	}
+	if created, err := time.Parse(time.RFC3339, list[idx].CreatedAt); err == nil && time.Since(created) > storage.ProposalMaxAge {
+		list[idx].Status = "EXPIRED"
+		return AIProposalRecord{}, http.StatusConflict, "Esta proposta expirou e não pode mais ser aprovada."
+	}
+	if list[idx].BaseStateVersion != proj.StateVersion {
+		list[idx].Status = "STALE"
+		return AIProposalRecord{}, http.StatusConflict, "Estado do projeto avançou — proposta marcada como STALE."
+	}
+	return finalizeMemoryApproval(memApprovalFinalize{proj: &proj, list: list, idx: idx, projects: s.store.projects}), 0, ""
 }
 
-func (s *Server) handleDecideDraftRisk(w http.ResponseWriter, r *http.Request) {
-	projectID, claims, ok := s.requireManagerDecision(w, r)
-	if !ok {
-		return
+type memApprovalFinalize struct {
+	proj     *domain.Project
+	list     []AIProposalRecord
+	idx      int
+	projects map[string]domain.Project
+}
+
+func finalizeMemoryApproval(in memApprovalFinalize) AIProposalRecord {
+	in.list[in.idx].Status = "APPROVED"
+	in.proj.StateVersion++
+	if in.list[in.idx].ActionType == "UPDATE_PROJECT_BASELINE" {
+		in.proj.BaselineVersion++
 	}
-	var req decideDraftReq
-	if err := decodeStrictJSON(w, r, MaxRequestBodyBytes, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid draft decision payload")
-		return
+	in.projects[in.proj.ID] = *in.proj
+	for i := range in.list {
+		if i != in.idx && in.list[i].Status == "PENDING_APPROVAL" {
+			in.list[i].Status = "STALE"
+		}
 	}
-	decision := strings.ToUpper(strings.TrimSpace(req.Decision))
-	if decision != "PROMOTED" && decision != "REJECTED" {
-		writeErr(w, http.StatusBadRequest, "decision must be PROMOTED or REJECTED")
-		return
-	}
-	newRiskID := ""
-	if decision == "PROMOTED" {
-		newRiskID = newUUIDv4()
-	}
-	draftID := r.PathValue("draftID")
-	updated, code, msg := s.applyDraftDecision(r.Context(), storage.DraftDecisionInput{ProjectID: projectID, DraftID: draftID, Decision: decision, NewRiskID: newRiskID})
+	return in.list[in.idx]
+}
+
+func (s *Server) approveProposalMemory(w http.ResponseWriter, ctx context.Context, pctx proposalDecisionCtx) {
+	updated, code, msg := s.applyMemoryProposalApproval(pctx)
 	if code != 0 {
 		writeErr(w, code, msg)
 		return
 	}
-	entry, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "DRAFT_RISK_" + decision, payloadCanonical: marshalCanonicalMeta(map[string]string{"draft_id": draftID, "decision": decision})})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed to append audit log")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"draft_risk": updated, "audit_entry": entry})
+	entry, _ := s.appendAuditEvent(ctx, auditEventInput{projectID: pctx.projectID, actorID: pctx.actorID, actionType: "PROPOSAL_APPROVED", payloadCanonical: pctx.meta})
+	writeJSON(w, http.StatusOK, map[string]any{"proposal": updated, "audit_entry": entry})
 }

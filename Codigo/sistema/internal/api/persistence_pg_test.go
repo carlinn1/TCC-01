@@ -39,6 +39,7 @@ type fakePGStore struct {
 	failNextErr   error
 	failMemberErr error
 	failTasksErr  error
+	failRisksErr  error
 	failAuditErr  error
 }
 
@@ -250,6 +251,132 @@ func (f *fakePGStore) LatestBaselineScenarioID(_ context.Context, projectID stri
 	return id, nil
 }
 
+func (f *fakePGStore) LatestBaselineScenario(_ context.Context, projectID string) (storage.BaselineScenarioRecord, error) {
+	id, ok := f.scenarios[projectID]
+	if !ok {
+		return storage.BaselineScenarioRecord{}, sql.ErrNoRows
+	}
+	hist := f.simHistory[projectID]
+	if len(hist) == 0 {
+		return storage.BaselineScenarioRecord{SimulationHistoryRow: storage.SimulationHistoryRow{ID: id, ProjectID: projectID}, Seed: 42, Iterations: 2000}, nil
+	}
+	last := hist[len(hist)-1]
+	return storage.BaselineScenarioRecord{
+		SimulationHistoryRow: last, Seed: 42, Iterations: 2000,
+		BaseStateVersion: f.projects[projectID].StateVersion,
+		MeanF: last.P50, CritIndices: map[string]float64{},
+	}, nil
+}
+
+func (f *fakePGStore) ListActiveRisksByProject(_ context.Context, _ string) ([]domain.Risk, error) {
+	if f.failRisksErr != nil {
+		return nil, f.failRisksErr
+	}
+	return nil, nil
+}
+
+func (f *fakePGStore) ListAllRisksByProject(_ context.Context, _ string) ([]domain.Risk, error) {
+	return nil, nil
+}
+
+func (f *fakePGStore) CountActiveDraftRisks(_ context.Context, projectID string, version int64) (int, error) {
+	n := 0
+	for _, d := range f.drafts[projectID] {
+		if d.Status == "DRAFT" && d.BaseStateVersion == version {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakePGStore) HasRecentEmpiricalEvent(_ context.Context, _ storage.EmpiricalEventQuery) (bool, error) {
+	return false, nil
+}
+
+func (f *fakePGStore) InsertDraftRiskWithQuota(_ context.Context, d storage.DraftRiskStorageRecord, maxQuota int) (storage.DraftRiskStorageRecord, error) {
+	n, _ := f.CountActiveDraftRisks(context.Background(), d.ProjectID, f.projects[d.ProjectID].StateVersion)
+	if n >= maxQuota {
+		return storage.DraftRiskStorageRecord{}, storage.ErrDraftQuotaExceeded
+	}
+	d.BaseStateVersion = f.projects[d.ProjectID].StateVersion
+	d.CreatedAt = time.Now().UTC()
+	f.drafts[d.ProjectID] = append(f.drafts[d.ProjectID], d)
+	return d, nil
+}
+
+func (f *fakePGStore) PromoteDraftRiskToProposalTx(_ context.Context, in storage.PromoteDraftInput) (storage.AIProposalStorageRecord, storage.DraftRiskStorageRecord, error) {
+	list := f.drafts[in.ProjectID]
+	for i := range list {
+		if list[i].ID == in.DraftID && list[i].Status == "DRAFT" {
+			list[i].Status = "PROMOTED"
+			p := in.Proposal
+			p.CreatedAt = time.Now().UTC()
+			f.proposals[in.ProjectID] = append(f.proposals[in.ProjectID], p)
+			return p, list[i], nil
+		}
+	}
+	return storage.AIProposalStorageRecord{}, storage.DraftRiskStorageRecord{}, sql.ErrNoRows
+}
+
+func (f *fakePGStore) markOtherProposalsStale(projectID string, keepIdx int) {
+	list := f.proposals[projectID]
+	for j := range list {
+		if j != keepIdx && list[j].Status == "PENDING_APPROVAL" {
+			list[j].Status = "STALE"
+		}
+	}
+}
+
+func (f *fakePGStore) applyFakeApproved(projectID string, idx int) storage.AIProposalStorageRecord {
+	proj := f.projects[projectID]
+	item := &f.proposals[projectID][idx]
+	item.Status = "APPROVED"
+	if item.ActionType == "ACTIVATE_OR_MITIGATE_RISK" {
+		f.promotedRisks++
+	}
+	proj.StateVersion++
+	if item.ActionType == "UPDATE_PROJECT_BASELINE" {
+		proj.BaselineVersion++
+	}
+	f.projects[projectID] = proj
+	f.markOtherProposalsStale(projectID, idx)
+	return *item
+}
+
+func (f *fakePGStore) ApplyApprovedProposalTx(_ context.Context, in storage.ApplyProposalInput) (storage.AIProposalStorageRecord, error) {
+	proj := f.projects[in.ProjectID]
+	for i := range f.proposals[in.ProjectID] {
+		item := &f.proposals[in.ProjectID][i]
+		if item.ID != in.ProposalID || item.Status != "PENDING_APPROVAL" {
+			continue
+		}
+		if item.BaseStateVersion != proj.StateVersion {
+			item.Status = "STALE"
+			return storage.AIProposalStorageRecord{}, storage.ErrProposalStale
+		}
+		return f.applyFakeApproved(in.ProjectID, i), nil
+	}
+	return storage.AIProposalStorageRecord{}, sql.ErrNoRows
+}
+
+func (f *fakePGStore) ExpireStaleGovernance(_ context.Context, projectID string, currentVersion int64) error {
+	for i := range f.proposals[projectID] {
+		p := &f.proposals[projectID][i]
+		if p.Status == "PENDING_APPROVAL" && p.BaseStateVersion < currentVersion {
+			p.Status = "STALE"
+		}
+	}
+	return nil
+}
+
+func (f *fakePGStore) BumpProjectStateVersion(_ context.Context, projectID string) error {
+	if p, ok := f.projects[projectID]; ok {
+		p.StateVersion++
+		f.projects[projectID] = p
+	}
+	return nil
+}
+
 func (f *fakePGStore) InsertAIProposal(_ context.Context, p storage.AIProposalStorageRecord) (storage.AIProposalStorageRecord, error) {
 	p.CreatedAt = time.Now().UTC()
 	f.proposals[p.ProjectID] = append(f.proposals[p.ProjectID], p)
@@ -352,9 +479,22 @@ func assertAIAndDraftAfterRestart(t *testing.T, fx pgRestartFixture) {
 	if len(list) == 0 || list[0].Status != "DRAFT" {
 		t.Fatalf("expected canonical DRAFT status: %s", drafts.Body.String())
 	}
-	mustStatus(t, doJSON(srv3, jsonReq{http.MethodPost, "/api/v1/projects/" + fx.projID + "/draft-risks/" + list[0].ID + "/decide", fx.tok, `{"decision":"PROMOTED"}`}), http.StatusOK)
+	promo := doJSON(srv3, jsonReq{http.MethodPost, "/api/v1/projects/" + fx.projID + "/draft-risks/" + list[0].ID + "/decide", fx.tok, `{"decision":"PROMOTED"}`})
+	mustStatus(t, promo, http.StatusOK)
+	// GF-01 Option A: promoting draft queues Cat. 2 proposal; risks table is only updated after human approval.
+	if fx.pg.promotedRisks != 0 {
+		t.Fatalf("risks must remain untouched until Cat. 2 proposal is approved")
+	}
+	var promoBody struct {
+		Proposal AIProposalRecord `json:"proposal"`
+	}
+	_ = json.Unmarshal(promo.Body.Bytes(), &promoBody)
+	if promoBody.Proposal.ID == "" || promoBody.Proposal.ActionType != "ACTIVATE_OR_MITIGATE_RISK" {
+		t.Fatalf("expected queued Cat. 2 proposal on PROMOTED, got %s", promo.Body.String())
+	}
+	mustStatus(t, doJSON(srv3, jsonReq{http.MethodPost, "/api/v1/projects/" + fx.projID + "/proposals/" + promoBody.Proposal.ID + "/decide", fx.tok, `{"decision":"APPROVED","confirmed":true,"justification":"Risco revisado e aprovado pelo gestor."}`}), http.StatusOK)
 	if fx.pg.promotedRisks != 1 {
-		t.Fatalf("expected promoted risk inserted into risks")
+		t.Fatalf("expected promoted risk inserted into risks after Cat. 2 approval")
 	}
 }
 

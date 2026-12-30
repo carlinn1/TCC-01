@@ -71,6 +71,9 @@ func (s *Server) handleAITacticalSummary(w http.ResponseWriter, r *http.Request,
 		writeAIAgentError(w, err)
 		return
 	}
+	if rejected := s.rejectInvalidSummaryAction(w, r, raw); rejected {
+		return
+	}
 	selected, notice := resolveSummarySelection(raw, facts)
 	claims, _ := auth.ClaimsFromContext(r.Context())
 	if _, err := s.appendAuditEvent(r.Context(), auditEventInput{projectID: projectID, actorID: claims.Sub, actionType: "AI_SUMMARY_GENERATED", payloadCanonical: `{"mode":"summary","category":1}`}); err != nil {
@@ -78,6 +81,36 @@ func (s *Server) handleAITacticalSummary(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeSummaryResponse(w, summaryRespInput{selected: selected, total: len(tasks), notice: notice})
+}
+
+func (s *Server) rejectInvalidSummaryAction(w http.ResponseWriter, r *http.Request, raw string) bool {
+	projectID := r.PathValue("projectID")
+	var probe struct {
+		ActionType string `json:"action_type"`
+	}
+	if err := json.Unmarshal([]byte(raw), &probe); err != nil || probe.ActionType == "" {
+		return false
+	}
+	snap, err := s.loadGovSnapshot(r.Context(), projectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to load project governance context")
+		return true
+	}
+	evalCtx := s.buildGovernanceEvalContext(r.Context(), snap, governance.ProposalPayload{})
+	dec := governance.ClassifyProposal([]byte(raw), evalCtx)
+	if reason := validateModeActionMatch("summary", probe.ActionType); reason != "" {
+		dec = governance.Decision{Status: governance.DecisionRejected, Category: 0, AuditEvent: "SECURITY_POLICY_VIOLATION", Reason: reason}
+	}
+	if dec.Status != governance.DecisionRejected && dec.Status != governance.DecisionQuotaExceeded {
+		return false
+	}
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	s.auditGovernanceBlock(r.Context(), govAuditBlock{projectID: projectID, actorID: claims.Sub, mode: "summary", dec: dec})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": dec.Status, "category": dec.Category, "audit_event": dec.AuditEvent,
+		"mutates_baseline_directly": false, "numeric_verified": false, "reason": dec.Reason,
+	})
+	return true
 }
 
 func (s *Server) summaryTasks(r *http.Request) ([]domain.Task, error) {

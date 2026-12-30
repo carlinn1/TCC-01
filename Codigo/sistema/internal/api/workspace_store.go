@@ -48,12 +48,22 @@ type governancePersister interface {
 	RecordSimulationResult(ctx context.Context, in storage.SimulationPersistInput) error
 	ListSimulationHistory(ctx context.Context, projectID string) ([]storage.SimulationHistoryRow, error)
 	LatestBaselineScenarioID(ctx context.Context, projectID string) (string, error)
+	LatestBaselineScenario(ctx context.Context, projectID string) (storage.BaselineScenarioRecord, error)
+	ListActiveRisksByProject(ctx context.Context, projectID string) ([]domain.Risk, error)
+	ListAllRisksByProject(ctx context.Context, projectID string) ([]domain.Risk, error)
+	CountActiveDraftRisks(ctx context.Context, projectID string, baseStateVersion int64) (int, error)
+	HasRecentEmpiricalEvent(ctx context.Context, q storage.EmpiricalEventQuery) (bool, error)
 	InsertAIProposal(ctx context.Context, p storage.AIProposalStorageRecord) (storage.AIProposalStorageRecord, error)
 	ListAIProposals(ctx context.Context, projectID string) ([]storage.AIProposalStorageRecord, error)
 	DecideAIProposal(ctx context.Context, in storage.ProposalDecisionInput) (storage.AIProposalStorageRecord, error)
+	ApplyApprovedProposalTx(ctx context.Context, in storage.ApplyProposalInput) (storage.AIProposalStorageRecord, error)
 	InsertDraftRisk(ctx context.Context, d storage.DraftRiskStorageRecord) (storage.DraftRiskStorageRecord, error)
+	InsertDraftRiskWithQuota(ctx context.Context, d storage.DraftRiskStorageRecord, maxQuota int) (storage.DraftRiskStorageRecord, error)
 	ListDraftRisks(ctx context.Context, projectID string) ([]storage.DraftRiskStorageRecord, error)
 	DecideDraftRisk(ctx context.Context, in storage.DraftDecisionInput) (storage.DraftRiskStorageRecord, error)
+	PromoteDraftRiskToProposalTx(ctx context.Context, in storage.PromoteDraftInput) (storage.AIProposalStorageRecord, storage.DraftRiskStorageRecord, error)
+	ExpireStaleGovernance(ctx context.Context, projectID string, currentVersion int64) error
+	BumpProjectStateVersion(ctx context.Context, projectID string) error
 }
 
 // newUUIDv4 generates an RFC-4122 UUID v4 compatible with PostgreSQL 16 UUID columns (GF-02).

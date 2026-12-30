@@ -1,4 +1,4 @@
-<!-- aegis-surface-hash: 84ad9e49c1486505 -->
+<!-- aegis-surface-hash: 69cae9789f667421 -->
 # Threat Model — Gêmeo Digital Governado (STRIDE × OWASP LLM 2025)
 
 > **Fonte de Verdade:** Seções 4.4 e 4.5 de [Docs/monografia/Main.tex](../../Docs/monografia/Main.tex).
@@ -70,3 +70,12 @@
 - **Hardening de Egresso (`cmd/llm-egress-proxy`):** substitui `alpine/socat` por proxy HTTP `CONNECT :443` em stdlib Go com *allowlist* estrita (hosts canônicos + `LLM_EXTRA_ALLOWED_HOSTS` validado fail-closed contra wildcards, *userinfo*, paths, *trailing dots* e IPs reservados). `net.Dialer.Control` (com `netip.Addr.Unmap()`) bloqueia loopback, privadas RFC 1918, CGNAT (`100.64.0.0/10`), *link-local* (`169.254.0.0/16`, `fe80::/10`), `::1/128` e ULA (`fc00::/7`) no socket conectado, neutralizando *DNS rebinding* e SSRF. Túnel pós-`Hijack()` aplica deadline de `120s`.
 - **Teto de tokens (`RNF07`):** `DefaultMaxTokens = 1024` aplicado uniformemente no catálogo e em `GeminiClient` (`maxOutputTokens`).
 - **Isolamento de rede em produção:** `ai-agent` reside exclusivamente em `ai-isolated-net` (zero `core-net`, zero `egress-net`, zero `ports`); `llm-egress-proxy` faz ponte apenas entre `ai-isolated-net` e `egress-net` (zero `core-net`, zero `ports`, zero chaves).
+
+---
+
+## 9. Pipeline Fail-Closed de Governança IA (`RF07`–`RF09`, `RNF05`, `RNF09`, Issue `#5`)
+- **`EvalContext` real e verificador numérico PT-BR:** `core-pm` constrói `EvalContext` exclusivamente no servidor (`LatestBaselineScenario` + `CountActiveDraftRisks` + `HasRecentEmpiricalEvent` restrito a `CI_FAILURE`/`PR_ABANDONED`/`ISSUE_CANCELLED`/`PR_MERGED` em 7 dias). `VerifyNumericCitations` normaliza `,` → `.` e percentuais (`IC_i * 100`), falha fechado quando há literais decimais com `len(refs) == 0` ou divergência (`±0.05` / `±0.01`, incluindo 3+ casas) e audita `SECURITY_POLICY_VIOLATION` / `QUOTA_EXCEEDED` em `audit_logs`.
+- **Contenção anti-IDOR, DAG e CRN:** `validateActionModeAndOwnership` amarra `req.Mode ↔ action_type` e valida ownership de `task_id`/`pred_id`/`succ_id`/`risk_id`; `MODIFY_DEPENDENCY_GRAPH` valida aciclicidade no enfileiramento e dentro da transação de aprovação. `simulation.CompareCRN` usa `seed`/`iterations` do baseline com `risks` ativos apenas (`draft_risks` peso zero).
+- **Concorrência otimista (`STALE`) e cota sem TOCTOU (CWE-362):** `InsertDraftRiskWithQuota`, `PromoteDraftRiskToProposalTx` e `ApplyApprovedProposalTx` travam `projects FOR UPDATE`. Transições `STALE`/`EXPIRED` são **commitadas** antes de retornar `409 Conflict`. Promoção de `draft_risk` (`GF-01` Opção A) enfileira proposta Cat. 2 (`ACTIVATE_OR_MITIGATE_RISK`, `422` sem `BASELINE`) sem tocar `risks` até a aprovação humana final.
+- **Zero dual-schema no frontend:** `draft_risks` usa exclusivamente `DRAFT | PROMOTED | EXPIRED | REJECTED`; mutações aguardam o backend (sem fire-and-forget nem IDs mock) e `raw_rationale_unverified` permanece recolhido em texto puro.
+- **Hardening pós-revisão Goldfish (`GF2-05..GF2-10`):** `mode=summary` impõe `validateModeActionMatch("summary", ...)` e falha fechado em erro de `loadGovSnapshot`; `bumpStateVersion` propaga erros (`500`) em `tasks`, `dependencies` e sync GitHub; `PromoteDraftRiskToProposalTx` valida `sv == BaseStateVersion` (`ErrVersionConflict` → `409`, eliminando TOCTOU pós-CRN); `ACTIVATE_OR_MITIGATE_RISK` exige `risk_id` ou (`task_id`, `risk_prob`, `risk_impact`); `ListAllRisksByProject` permite reativar riscos mitigados sem alimentar rascunhos ou inativos na simulação; expiração de rascunhos/propostas isolada em `governance_expiry.go` com paridade memória/PG e auditoria `QUOTA_EXCEEDED` em memória.

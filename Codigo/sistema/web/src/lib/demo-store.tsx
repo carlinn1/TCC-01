@@ -1,6 +1,14 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createInitialDemoState } from "@/lib/demo-data";
 import { ApiError, apiRequest, isMockMode } from "@/lib/api-client";
+import {
+  decideDraftRiskRequest,
+  decideProposalRequest,
+  mapApiDraftToDraftRisk,
+  mapApiProposalToProposal,
+  type ApiDraftRisk,
+  type ApiProposal,
+} from "@/lib/governance-api";
 import { approvalBlockReason, can, isDraftExpired, validatePert, wouldCreateCycle, type Permission } from "@/lib/governance";
 import type {
   DemoState,
@@ -44,33 +52,6 @@ interface ApiDependency {
   succ_id: string;
 }
 
-interface ApiProposal {
-  id: string;
-  project_id: string;
-  action_type: "UPDATE_TASK_ESTIMATES" | "MODIFY_DEPENDENCY_GRAPH" | "ACTIVATE_OR_MITIGATE_RISK" | "UPDATE_PROJECT_BASELINE";
-  category: number;
-  base_state_version: number;
-  summary: string;
-  raw_rationale_unverified: string;
-  delta_p50: number;
-  delta_p85: number;
-  delta_p95: number;
-  status: "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "STALE" | "EXPIRED";
-  created_at: string;
-}
-
-interface ApiDraftRisk {
-  id: string;
-  project_id: string;
-  title: string;
-  probability: number;
-  impact_days: number;
-  base_state_version: number;
-  status: "ACTIVE" | "PROMOTED" | "REJECTED" | "EXPIRED";
-  created_at: string;
-  expires_at: string;
-}
-
 interface ApiProjectEvent {
   id: string;
   project_id: string;
@@ -103,6 +84,64 @@ interface ApiSimulationResp {
   alerts?: Array<{ type: "P85_EXCEEDS_TARGET" | "HIGH_CRITICALITY_INDEX"; severity: "critical" | "warning"; message: string; task_id?: string }>;
 }
 
+const MAX_TASK_TITLE_LEN = 120;
+const DEMO_MEAN_FACTOR = 1.05;
+const DEMO_P50_FACTOR = 1.04;
+const DEMO_P85_FACTOR = 1.16;
+const DEMO_P95_FACTOR = 1.25;
+
+function parseSessionSafe(raw: string): Session | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const candidate = parsed as Record<string, unknown>;
+    if (typeof candidate["role"] !== "string" || !["MANAGER", "DEVELOPER", "AUDITOR"].includes(candidate["role"])) return null;
+    return parsed as Session;
+  } catch {
+    return null;
+  }
+}
+
+function parseDemoStateSafe(raw: string): DemoState | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const candidate = parsed as Record<string, unknown>;
+    if (!Array.isArray(candidate["projects"]) || !Array.isArray(candidate["tasks"])) return null;
+    return parsed as DemoState;
+  } catch {
+    return null;
+  }
+}
+
+function parseEventMetaSafe(raw: string): Record<string, string | number> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, string | number>;
+    }
+    return { raw };
+  } catch {
+    return { raw };
+  }
+}
+
+function removeProjectFromState(current: DemoState, projectId: string): DemoState {
+  return {
+    ...current,
+    projects: current.projects.filter((p) => p.id !== projectId),
+    tasks: current.tasks.filter((t) => t.projectId !== projectId),
+    dependencies: current.dependencies.filter((d) => d.projectId !== projectId),
+    proposals: current.proposals.filter((p) => p.projectId !== projectId),
+    draftRisks: current.draftRisks.filter((d) => d.projectId !== projectId),
+    events: current.events.filter((e) => e.projectId !== projectId),
+    auditLogs: current.auditLogs.filter((l) => l.projectId !== projectId),
+  };
+}
+
+/**
+ * Inicializa o estado vazio do workspace para o modo real conectado ao Core PM (PostgreSQL 16).
+ */
 export function createEmptyState(): DemoState {
   return {
     projects: [],
@@ -116,6 +155,9 @@ export function createEmptyState(): DemoState {
   };
 }
 
+/**
+ * Converte um projeto retornado pela API (`snake_case`) para o modelo local do workspace.
+ */
 export function mapApiProjectToProject(p: ApiProject): Project {
   const code = p.name
     .replace(/[^A-Za-z0-9]/g, "")
@@ -165,10 +207,10 @@ interface DemoContextValue {
   createTask: (input: NewTaskInput, taskId?: string) => void;
   addDependency: (projectId: string, predecessorId: string, successorId: string) => void;
   runSimulation: (projectId: string) => Promise<void>;
-  approveProposal: (proposalId: string, confirmed: boolean, justification: string) => void;
-  rejectProposal: (proposalId: string) => void;
-  promoteDraft: (draftId: string) => void;
-  discardDraft: (draftId: string) => void;
+  approveProposal: (proposalId: string, confirmed: boolean, justification: string) => Promise<void>;
+  rejectProposal: (proposalId: string) => Promise<void>;
+  promoteDraft: (draftId: string) => Promise<void>;
+  discardDraft: (draftId: string) => Promise<void>;
 }
 
 const DemoContext = createContext<DemoContextValue | null>(null);
@@ -185,6 +227,9 @@ function touchProject(project: Project): Project {
   };
 }
 
+/**
+ * Provider global de sessão, tema, projetos e sincronização com o Core PM / modo demonstração.
+ */
 export function DemoProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<DemoState>(() => (isMockMode ? createInitialDemoState() : createEmptyState()));
   const [session, setSession] = useState<Session | null>(null);
@@ -200,14 +245,12 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       const savedDemo = window.localStorage.getItem("tatica.demo");
       const savedTheme = window.localStorage.getItem("tatica.theme");
       if (savedSession && savedToken) {
-        const parsed = JSON.parse(savedSession) as Session;
-        if (["MANAGER", "DEVELOPER", "AUDITOR"].includes(parsed.role)) {
-          setSession({ ...parsed, token: savedToken });
-        }
+        const parsed = parseSessionSafe(savedSession);
+        if (parsed) setSession({ ...parsed, token: savedToken });
       }
       if (isMockMode && savedDemo) {
-        const parsed = JSON.parse(savedDemo) as DemoState;
-        if (Array.isArray(parsed.projects) && Array.isArray(parsed.tasks)) setState(parsed);
+        const parsed = parseDemoStateSafe(savedDemo);
+        if (parsed) setState(parsed);
       }
       if (savedTheme === "dark") setTheme("dark");
     } catch {
@@ -351,7 +394,10 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       setSessionNotice(null);
     },
     startOAuth: async (provider, mode = "login") => {
-      const qs = provider === "github" && mode === "connect" ? "?mode=connect" : "";
+      let qs = "";
+      if (provider === "github" && mode === "connect") {
+        qs = "?mode=connect";
+      }
       const res = await apiRequest<{ auth_url: string; state: string }>(`/api/v1/auth/oauth/${provider}/start${qs}`);
       window.sessionStorage.setItem(`tatica.oauth_state.${provider}`, res.state);
       window.location.assign(res.auth_url);
@@ -398,31 +444,13 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       if (!isMockMode && session?.token) {
         await apiRequest(`/api/v1/projects/${projectId}`, { method: "DELETE" });
       }
-      setState((current) => ({
-        ...current,
-        projects: current.projects.filter((p) => p.id !== projectId),
-        tasks: current.tasks.filter((t) => t.projectId !== projectId),
-        dependencies: current.dependencies.filter((d) => d.projectId !== projectId),
-        proposals: current.proposals.filter((p) => p.projectId !== projectId),
-        draftRisks: current.draftRisks.filter((d) => d.projectId !== projectId),
-        events: current.events.filter((e) => e.projectId !== projectId),
-        auditLogs: current.auditLogs.filter((l) => l.projectId !== projectId),
-      }));
+      setState((current) => removeProjectFromState(current, projectId));
     },
     leaveProject: async (projectId) => {
       if (!isMockMode && session?.token) {
         await apiRequest(`/api/v1/projects/${projectId}/leave`, { method: "POST" });
       }
-      setState((current) => ({
-        ...current,
-        projects: current.projects.filter((p) => p.id !== projectId),
-        tasks: current.tasks.filter((t) => t.projectId !== projectId),
-        dependencies: current.dependencies.filter((d) => d.projectId !== projectId),
-        proposals: current.proposals.filter((p) => p.projectId !== projectId),
-        draftRisks: current.draftRisks.filter((d) => d.projectId !== projectId),
-        events: current.events.filter((e) => e.projectId !== projectId),
-        auditLogs: current.auditLogs.filter((l) => l.projectId !== projectId),
-      }));
+      setState((current) => removeProjectFromState(current, projectId));
     },
     loadProjectDetails: async (projectId) => {
       if (isMockMode || !session?.token || !projectId) return;
@@ -456,40 +484,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         successorId: d.succ_id,
         type: "FS" as const,
       }));
-      const mappedProposals = (Array.isArray(propsRes) ? propsRes : []).map((p) => ({
-        id: p.id,
-        projectId: p.project_id || projectId,
-        actionType: p.action_type,
-        trigger: "Assistente IA",
-        status: p.status,
-        baseStateVersion: p.base_state_version,
-        createdAt: p.created_at,
-        summary: p.summary,
-        warning: null,
-        empiricalEvent: false,
-        diff: [{ target: "Baseline", parameter: "Resumo IA", before: "Atual", after: p.summary }],
-        impact: {
-          p50: p.delta_p50,
-          p85: p.delta_p85,
-          p95: p.delta_p95,
-          mean: p.delta_p50,
-          criticality: [],
-        },
-        rationale: p.raw_rationale_unverified,
-      }));
-      const mappedDrafts = (Array.isArray(draftsRes) ? draftsRes : []).map((d) => ({
-        id: d.id,
-        projectId: d.project_id || projectId,
-        title: d.title,
-        descriptionPlain: d.title,
-        suggestedProbability: d.probability,
-        suggestedImpact: d.impact_days,
-        status: d.status === "REJECTED" || d.status === "EXPIRED" ? ("DISCARDED" as const) : d.status,
-        createdStateVersion: d.base_state_version,
-        createdAt: d.created_at,
-        expiresAt: d.expires_at,
-        source: "Assistente IA",
-      }));
+      const mappedProposals = (Array.isArray(propsRes) ? propsRes : []).map((p) => mapApiProposalToProposal(p, projectId));
+      const mappedDrafts = (Array.isArray(draftsRes) ? draftsRes : []).map((d) => mapApiDraftToDraftRisk(d, projectId));
       const mappedLogs = (Array.isArray(logsRes) ? logsRes : []).map((l) => ({
         id: `${projectId}-log-${l.seq}`,
         projectId: l.project_id || projectId,
@@ -501,22 +497,14 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         prevHash: l.prev_hash || "",
         hash: l.hash || "",
       }));
-      const mappedEvents = (Array.isArray(eventsRes) ? eventsRes : []).map((e) => {
-        let meta: Record<string, string | number> = {};
-        try {
-          meta = JSON.parse(e.payload_meta) as Record<string, string | number>;
-        } catch {
-          meta = { raw: e.payload_meta };
-        }
-        return {
-          id: e.id,
-          projectId: e.project_id || projectId,
-          deliveryId: e.delivery_id,
-          type: e.event_type,
-          observedAt: e.observed_at,
-          payloadMeta: meta,
-        };
-      });
+      const mappedEvents = (Array.isArray(eventsRes) ? eventsRes : []).map((e) => ({
+        id: e.id,
+        projectId: e.project_id || projectId,
+        deliveryId: e.delivery_id,
+        type: e.event_type,
+        observedAt: e.observed_at,
+        payloadMeta: parseEventMetaSafe(e.payload_meta),
+      }));
       setState((current) => ({
         ...current,
         tasks: [...current.tasks.filter((t) => t.projectId !== projectId), ...mappedTasks],
@@ -624,7 +612,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     },
     createTask: (input, taskId) => {
       requirePermission("EDIT_TASKS", input.projectId);
-      if (!input.title.trim() || input.title.trim().length > 120) {
+      if (!input.title.trim() || input.title.trim().length > MAX_TASK_TITLE_LEN) {
         throw new ApiError(400, "O título deve ter entre 1 e 120 caracteres.");
       }
       const pertError = validatePert(input.optimistic, input.mostLikely, input.pessimistic);
@@ -751,21 +739,21 @@ export function DemoProvider({ children }: { children: ReactNode }) {
             const cpm = Math.max(1, expected / Math.min(2, projectTasks.length));
             scenario = {
               tCpm: cpm,
-              meanF: cpm * 1.05,
+              meanF: cpm * DEMO_MEAN_FACTOR,
               mcseMean: 0.012,
-              p50: cpm * 1.04,
-              p85: cpm * 1.16,
-              p95: cpm * 1.25,
+              p50: cpm * DEMO_P50_FACTOR,
+              p85: cpm * DEMO_P85_FACTOR,
+              p95: cpm * DEMO_P95_FACTOR,
               isStale: false,
               simulatedStateVersion: item.stateVersion,
               simulatedAt: new Date().toISOString(),
               distribution: [3, 8, 16, 29, 48, 73, 100, 88, 64, 39, 20, 8],
-              alerts: cpm * 1.16 > item.targetDays ? [{
+              alerts: cpm * DEMO_P85_FACTOR > item.targetDays ? [{
                 id: crypto.randomUUID(),
                 type: "P85_EXCEEDS_TARGET",
                 severity: "critical",
                 title: "Margem tática acima da meta contratual",
-                description: `P85 estimado em ${(cpm * 1.16).toFixed(2)} d.u., acima da meta de ${item.targetDays.toFixed(2)} d.u.`,
+                description: `P85 estimado em ${(cpm * DEMO_P85_FACTOR).toFixed(2)} d.u., acima da meta de ${item.targetDays.toFixed(2)} d.u.`,
               }] : [],
             };
           }
@@ -774,27 +762,19 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       }));
       setRunningSimulationId(null);
     },
-    approveProposal: (proposalId, confirmed, justification) => {
+    approveProposal: async (proposalId, confirmed, justification) => {
       const proposal = state.proposals.find((item) => item.id === proposalId);
       const project = proposal ? state.projects.find((item) => item.id === proposal.projectId) : null;
       if (!proposal || !project || !session) throw new ApiError(404, "Proposta não encontrada.");
       requirePermission("APPROVE_PROPOSALS", project.id);
       const effectiveRole = project.userRole;
       if (!effectiveRole) throw new ApiError(403, "Esta ação exige um papel com permissão para essa operação.");
-      const reason = approvalBlockReason(
-        proposal,
-        project.stateVersion,
-        project.scenario?.p85 ?? 0,
-        effectiveRole,
-        confirmed,
-        justification,
-      );
+      const reason = approvalBlockReason(proposal, project.stateVersion, project.scenario?.p85 ?? 0, effectiveRole, confirmed, justification);
       if (reason) throw new ApiError(400, reason);
       if (!isMockMode) {
-        void apiRequest(`/api/v1/projects/${project.id}/proposals/${proposalId}/decide`, {
-          method: "POST",
-          body: JSON.stringify({ decision: "APPROVED", justification }),
-        }).catch(() => {});
+        await decideProposalRequest({ projectId: project.id, proposalId, decision: "APPROVED", confirmed, justification });
+        await Promise.all([value.refreshProjects(), value.loadProjectDetails(project.id)]);
+        return;
       }
       setState((current) => {
         const nextStateVersion = project.stateVersion + 1;
@@ -810,15 +790,6 @@ export function DemoProvider({ children }: { children: ReactNode }) {
             ...touchProject(item),
             baselineVersion: proposal.actionType === "UPDATE_PROJECT_BASELINE" ? item.baselineVersion + 1 : item.baselineVersion,
           } : item),
-          tasks: current.tasks.map((task) => {
-            if (proposal.id === "prop-shift-t2" && task.id === "task-t2") {
-              return { ...task, mostLikely: 7.25, pessimistic: 13.05 };
-            }
-            if (proposal.id === "prop-risk-r1" && task.id === "task-t3") {
-              return { ...task, risks: task.risks.map((risk) => risk.id === "R1" ? { ...risk, probability: 0.1, impact: 0.8, status: "MITIGATED" } : risk) };
-            }
-            return task;
-          }),
           proposals: current.proposals.map((item) => {
             if (item.id === proposalId) return { ...item, status: "APPROVED" };
             if (item.projectId === project.id && item.status === "PENDING_APPROVAL" && item.baseStateVersion < nextStateVersion) {
@@ -830,12 +801,17 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         };
       });
     },
-    rejectProposal: (proposalId) => {
+    rejectProposal: async (proposalId) => {
       const proposal = state.proposals.find((item) => item.id === proposalId);
       if (!proposal || !session) throw new ApiError(404, "Proposta não encontrada.");
       requirePermission("APPROVE_PROPOSALS", proposal.projectId);
       if (proposal.status === "APPROVED" || proposal.status === "REJECTED") {
         throw new ApiError(400, "Esta proposta já foi decidida.");
+      }
+      if (!isMockMode) {
+        await decideProposalRequest({ projectId: proposal.projectId, proposalId, decision: "REJECTED" });
+        await value.loadProjectDetails(proposal.projectId);
+        return;
       }
       setState((current) => ({
         ...current,
@@ -848,13 +824,18 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         }, ...current.auditLogs],
       }));
     },
-    promoteDraft: (draftId) => {
+    promoteDraft: async (draftId) => {
       const draft = state.draftRisks.find((item) => item.id === draftId);
-      if (!draft || draft.status !== "ACTIVE") throw new ApiError(404, "Rascunho ativo não encontrado.");
+      if (!draft || draft.status !== "DRAFT") throw new ApiError(404, "Rascunho ativo não encontrado.");
       requirePermission("PROMOTE_RISKS", draft.projectId);
       const project = state.projects.find((item) => item.id === draft.projectId);
       if (!project) throw new ApiError(404, "Projeto não encontrado.");
       if (isDraftExpired(draft.createdStateVersion, project.stateVersion, draft.expiresAt)) throw new ApiError(400, "Este rascunho expirou e não pode ser promovido.");
+      if (!isMockMode) {
+        await decideDraftRiskRequest({ projectId: draft.projectId, draftId, decision: "PROMOTED" });
+        await value.loadProjectDetails(draft.projectId);
+        return;
+      }
       setState((current) => ({
         ...current,
         draftRisks: current.draftRisks.map((item) => item.id === draftId ? { ...item, status: "PROMOTED" } : item),
@@ -866,18 +847,23 @@ export function DemoProvider({ children }: { children: ReactNode }) {
             { target: "Novo risco", parameter: "Probabilidade", before: "0,00", after: draft.suggestedProbability.toFixed(2).replace(".", ",") },
             { target: "Novo risco", parameter: "Impacto (Δ d.u.)", before: "0,00", after: draft.suggestedImpact.toFixed(2).replace(".", ",") },
           ],
-          impact: { p50: 0.08, p85: 0.21, p95: 0.34, mean: 0.13, criticality: [] },
+          impact: { p50: 0, p85: 0, p95: 0, mean: 0, criticality: [] },
           rationale: draft.descriptionPlain,
         }, ...current.proposals],
       }));
     },
-    discardDraft: (draftId) => {
+    discardDraft: async (draftId) => {
       const draft = state.draftRisks.find((item) => item.id === draftId);
       if (!draft) throw new ApiError(404, "Rascunho não encontrado.");
       requirePermission("PROMOTE_RISKS", draft.projectId);
+      if (!isMockMode) {
+        await decideDraftRiskRequest({ projectId: draft.projectId, draftId, decision: "REJECTED" });
+        await value.loadProjectDetails(draft.projectId);
+        return;
+      }
       setState((current) => ({
         ...current,
-        draftRisks: current.draftRisks.map((item) => item.id === draftId ? { ...item, status: "DISCARDED" } : item),
+        draftRisks: current.draftRisks.map((item) => item.id === draftId ? { ...item, status: "REJECTED" } : item),
       }));
     },
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -886,8 +872,11 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   return <DemoContext.Provider value={value}>{children}</DemoContext.Provider>;
 }
 
+/**
+ * Hook de acesso ao contexto global do Tática (`DemoProvider`).
+ */
 export function useDemo(): DemoContextValue {
   const context = useContext(DemoContext);
-  if (!context) throw new Error("useDemo deve ser usado dentro de DemoProvider.");
+  if (!context) throw new Error(`useDemo deve ser usado dentro de DemoProvider (received=${String(context)}, expected=DemoContextValue).`);
   return context;
 }

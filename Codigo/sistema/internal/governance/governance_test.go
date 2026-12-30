@@ -61,27 +61,45 @@ func buildCA1AttackVectors() []string {
 	return vectors
 }
 
-func TestClassifierQuotasDriftWarningAndNumericVerifier(t *testing.T) {
-	// Quota exceeded for draft_risks
+func TestClassifierQuotasDriftWarning(t *testing.T) {
 	dec := ClassifyProposal([]byte(`{"action_type":"CREATE_DRAFT_RISK"}`), EvalContext{ActiveDraftRisks: 3})
 	if dec.Status != DecisionQuotaExceeded {
 		t.Fatalf("expected QUOTA_EXCEEDED, got %s", dec.Status)
 	}
-
-	// Symmetric >30% drift without empirical event triggers warning + double confirm (GF-05)
-	dec = ClassifyProposal([]byte(`{"action_type":"UPDATE_TASK_ESTIMATES","new_t_m":7.0,"new_t_p":14.0}`),
+	dec = ClassifyProposal([]byte(`{"action_type":"UPDATE_TASK_ESTIMATES","new_t_o":3.0,"new_t_m":7.0,"new_t_p":14.0}`),
 		EvalContext{CurrentTM: 5.0, CurrentTP: 10.0, HasEmpiricalEvent: false})
 	if dec.Status != DecisionPendingApproval || !dec.UnverifiedShiftWarning || !dec.RequiresDoubleConfirm {
 		t.Fatalf("expected drift warning + double confirm, got %+v", dec)
 	}
-
-	// Numeric verifier accepts PT-BR comma within ±0.01 and rejects hallucinated number (GF-04)
-	refs := map[string]float64{"p85": 12.81}
-	if !VerifyNumericCitations("O prazo P85 estimado é 12,81 dias úteis.", refs) {
-		t.Fatal("valid PT-BR decimal citation should pass")
+	if badTO := ClassifyProposal([]byte(`{"action_type":"UPDATE_TASK_ESTIMATES","new_t_o":8.0,"new_t_m":7.0,"new_t_p":14.0}`), EvalContext{CurrentTM: 5.0, CurrentTP: 10.0}); badTO.Status != DecisionRejected {
+		t.Fatalf("expected REJECTED when new_t_o > new_t_m, got %+v", badTO)
 	}
-	if VerifyNumericCitations("O prazo P85 estimado é 9,50 dias úteis.", refs) {
-		t.Fatal("hallucinated metric must be rejected")
+	if incomplete := ClassifyProposal([]byte(`{"action_type":"ACTIVATE_OR_MITIGATE_RISK"}`), EvalContext{}); incomplete.Status != DecisionRejected {
+		t.Fatalf("expected REJECTED for incomplete ACTIVATE_OR_MITIGATE_RISK, got %+v", incomplete)
+	}
+	if okExisting := ClassifyProposal([]byte(`{"action_type":"ACTIVATE_OR_MITIGATE_RISK","risk_id":"r1","is_active":false}`), EvalContext{}); okExisting.Status != DecisionPendingApproval {
+		t.Fatalf("expected PENDING_APPROVAL for existing risk_id, got %+v", okExisting)
+	}
+	if okNew := ClassifyProposal([]byte(`{"action_type":"ACTIVATE_OR_MITIGATE_RISK","task_id":"t1","risk_prob":0.3,"risk_impact":2.0}`), EvalContext{}); okNew.Status != DecisionPendingApproval {
+		t.Fatalf("expected PENDING_APPROVAL for new risk payload, got %+v", okNew)
+	}
+}
+
+func TestClassifierNumericVerifierAndCumulativeDrift(t *testing.T) {
+	if !CheckCumulativeDrift(2.5, 10.0) || CheckCumulativeDrift(1.5, 10.0) || CheckCumulativeDrift(5.0, 0) {
+		t.Fatal("CheckCumulativeDrift mismatch")
+	}
+	refs := map[string]float64{"p85": 12.81, "ic_t1": 0.725}
+	if !VerifyNumericCitations("O prazo P85 estimado é 12,81 dias úteis e criticidade 72,5%.", refs) {
+		t.Fatal("valid PT-BR decimal and percentage citations should pass")
+	}
+	for _, bad := range []string{"Prazo 9,50 dias.", "Prazo 12,829 dias."} {
+		if VerifyNumericCitations(bad, refs) {
+			t.Fatalf("diverging metric must be rejected: %s", bad)
+		}
+	}
+	if VerifyNumericCitations("Prazo 12,81 dias.", nil) {
+		t.Fatal("decimal citation with empty reference metrics must fail closed")
 	}
 }
 

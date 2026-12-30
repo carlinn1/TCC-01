@@ -36,6 +36,7 @@ type simInputs struct {
 	proj  domain.Project
 	tasks []domain.Task
 	deps  []domain.Dependency
+	risks []domain.Risk
 }
 
 func (s *Server) loadSimulationInputs(ctx context.Context, projectID, userID string) (simInputs, int, string) {
@@ -44,12 +45,17 @@ func (s *Server) loadSimulationInputs(ctx context.Context, projectID, userID str
 		proj, ok := s.store.projects[projectID]
 		tasks := append([]domain.Task(nil), s.store.tasks[projectID]...)
 		deps := append([]domain.Dependency(nil), s.store.deps[projectID]...)
+		risks := filterActiveRisks(s.store.risks[projectID])
 		s.store.mu.RUnlock()
 		if !ok {
 			return simInputs{}, http.StatusNotFound, "project not found"
 		}
-		return simInputs{proj: proj, tasks: tasks, deps: deps}, 0, ""
+		return simInputs{proj: proj, tasks: tasks, deps: deps, risks: risks}, 0, ""
 	}
+	return s.loadSimulationInputsPG(ctx, projectID, userID)
+}
+
+func (s *Server) loadSimulationInputsPG(ctx context.Context, projectID, userID string) (simInputs, int, string) {
 	proj, found, err := s.findPGProjectForSim(ctx, projectID, userID)
 	if err != nil {
 		return simInputs{}, http.StatusInternalServerError, "failed to load project"
@@ -65,7 +71,24 @@ func (s *Server) loadSimulationInputs(ctx context.Context, projectID, userID str
 	if err != nil {
 		return simInputs{}, http.StatusInternalServerError, "failed to load project dependencies"
 	}
-	return simInputs{proj: proj, tasks: tasks, deps: deps}, 0, ""
+	var risks []domain.Risk
+	if gp, ok := s.govStore(); ok {
+		risks, err = gp.ListActiveRisksByProject(ctx, projectID)
+		if err != nil {
+			return simInputs{}, http.StatusInternalServerError, "failed to load project risks"
+		}
+	}
+	return simInputs{proj: proj, tasks: tasks, deps: deps, risks: risks}, 0, ""
+}
+
+func filterActiveRisks(in []domain.Risk) []domain.Risk {
+	out := make([]domain.Risk, 0, len(in))
+	for _, r := range in {
+		if r.IsActive {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func parseAllowPartial(w http.ResponseWriter, r *http.Request) bool {
@@ -112,7 +135,7 @@ func (s *Server) handleRunSimulation(w http.ResponseWriter, r *http.Request) {
 func (s *Server) executeAndRespondSimulation(w http.ResponseWriter, ctx context.Context, exec simExecuteInput) {
 	in := exec.inputs
 	res, err := simulation.Run(simulation.Config{
-		ProjectID: in.proj.ID, Tasks: in.tasks, Deps: in.deps, Lambda: in.proj.Lambda, Seed: 42, Iterations: 2000, Workers: 4,
+		ProjectID: in.proj.ID, Tasks: in.tasks, Deps: in.deps, Risks: in.risks, Lambda: in.proj.Lambda, Seed: 42, Iterations: 2000, Workers: 4,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

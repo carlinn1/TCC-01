@@ -160,7 +160,7 @@ const activeClass = "bg-sidebar-accent text-sidebar-accent-foreground";
 function ProjectNavigation({ projectId, onNavigate }: { projectId: string; onNavigate?: (() => void) | undefined }) {
   const { state } = useDemo();
   const pending = state.proposals.filter((proposal) => proposal.projectId === projectId && proposal.status === "PENDING_APPROVAL").length;
-  const drafts = state.draftRisks.filter((draft) => draft.projectId === projectId && draft.status === "ACTIVE").length;
+  const drafts = state.draftRisks.filter((draft) => draft.projectId === projectId && draft.status === "DRAFT").length;
   return (
     <nav className="space-y-1" aria-label="Navegação do projeto">
       <Link to="/projects/$projectId" params={{ projectId }} activeOptions={{ exact: true }} className={navClass} activeProps={{ className: cn(navClass, activeClass) }} onClick={onNavigate}>
@@ -250,12 +250,18 @@ function SidebarContent({ projectId, onNavigate }: { projectId?: string | undefi
   );
 }
 
+/**
+ * Shell principal da aplicação Tática com barra lateral responsiva, drawer mobile e cabeçalho autenticado.
+ */
 export function AppShell({ children, projectId }: { children: ReactNode; projectId?: string }) {
   const { session, hydrated, logout, theme, toggleTheme, state } = useDemo();
   const [mobileOpen, setMobileOpen] = useState(false);
   const navigate = useNavigate();
   const project = state.projects.find((item) => item.id === projectId);
   const pending = project ? state.proposals.filter((proposal) => proposal.projectId === project.id && proposal.status === "PENDING_APPROVAL").length : 0;
+  const themeActionLabel = theme === "light" ? "Ativar modo escuro" : "Ativar modo claro";
+  const themeTooltip = theme === "light" ? "Modo escuro" : "Modo claro";
+  const ThemeIcon = theme === "light" ? Moon : Sun;
 
   useEffect(() => {
     if (hydrated && !session) void navigate({ to: "/login", search: { reason: "session" } });
@@ -287,7 +293,7 @@ export function AppShell({ children, projectId }: { children: ReactNode; project
           </div>
           {isMockMode && <span className="hidden rounded-md border border-warning/25 bg-warning-soft px-2 py-1 font-mono text-[9px] text-warning sm:inline">DEMO</span>}
           {project && <SyncStatusPill projectId={project.id} repository={project.repository} />}
-          <Button variant="ghost" size="icon-sm" className="h-10 w-10 shrink-0 sm:h-8 sm:w-8" onClick={toggleTheme} aria-label={theme === "light" ? "Ativar modo escuro" : "Ativar modo claro"} title={theme === "light" ? "Modo escuro" : "Modo claro"}>{theme === "light" ? <Moon /> : <Sun />}</Button>
+          <Button variant="ghost" size="icon-sm" className="h-10 w-10 shrink-0 sm:h-8 sm:w-8" onClick={toggleTheme} aria-label={themeActionLabel} title={themeTooltip}><ThemeIcon /></Button>
           <div className="shrink-0"><NotificationsBell proposalCount={pending} projectId={project?.id} /></div>
           <Link to="/profile" className="hidden shrink-0 items-center gap-2 border-l pl-3 transition-opacity hover:opacity-80 sm:flex" title="Abrir Meu Perfil">
             {session.avatarDataUrl ? (

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -200,4 +201,58 @@ func (rl *aiRateLimiter) Allow(projectID string) bool {
 	}
 	rl.history[projectID] = append(kept, now)
 	return true
+}
+
+func writeAIAgentError(w http.ResponseWriter, err error) {
+	var ae *aiAgentError
+	var networkError net.Error
+	switch {
+	case errors.As(err, &ae):
+		status, msg := mapAIAgentErrorCode(ae)
+		writeErr(w, status, msg)
+	case errors.As(err, &networkError) && networkError.Timeout():
+		writeErr(w, http.StatusGatewayTimeout, "O serviço de IA excedeu o tempo de resposta. Tente novamente.")
+	default:
+		writeErr(w, http.StatusBadGateway, "Serviço interno de IA indisponível.")
+	}
+}
+
+func mapAIAgentErrorCode(ae *aiAgentError) (int, string) {
+	switch ae.ErrorCode {
+	case "INTERNAL_AUTH":
+		return http.StatusBadGateway, "Falha de autenticação interna com o serviço de IA."
+	case "UNKNOWN_MODEL":
+		return http.StatusBadRequest, "provedor ou modelo de IA inválido"
+	case "UNAVAILABLE_MODEL":
+		return http.StatusServiceUnavailable, "modelo indisponível neste provedor"
+	case "MISSING_PROVIDER_KEY":
+		return http.StatusServiceUnavailable, "provedor de IA sem chave configurada"
+	case "RATE_LIMITED":
+		return http.StatusTooManyRequests, "AI rate limit exceeded (max 6 calls/min per project)"
+	case "INVALID_REQUEST", "MISSING_PROJECT_ID":
+		return http.StatusBadRequest, "invalid ai analyze payload"
+	default:
+		return aiUpstreamFailure(ae.UpstreamStatus)
+	}
+}
+
+func aiUpstreamFailure(status int) (int, string) {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return http.StatusBadGateway, "O provedor recusou os parâmetros enviados para este modelo."
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return http.StatusBadGateway, "O provedor recusou a credencial ou o acesso a esse modelo."
+	case http.StatusPaymentRequired:
+		return http.StatusBadGateway, "O provedor informou saldo insuficiente ou limite de crédito atingido."
+	case http.StatusNotFound:
+		return http.StatusServiceUnavailable, "O provedor não encontrou um endpoint disponível para este modelo e esta conta."
+	case http.StatusTooManyRequests:
+		return http.StatusTooManyRequests, "O provedor atingiu o limite de uso deste modelo. Aguarde ou selecione outro modelo."
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return http.StatusGatewayTimeout, "O modelo excedeu o tempo de resposta no provedor."
+	case http.StatusServiceUnavailable:
+		return http.StatusServiceUnavailable, "O modelo está temporariamente indisponível no provedor."
+	default:
+		return http.StatusBadGateway, "O provedor não conseguiu concluir a geração."
+	}
 }

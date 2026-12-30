@@ -46,11 +46,11 @@ Na sincronização REST (`/repos/{owner}/{repo}/issues`), o `githubsync` complem
 | `action_type` | Categoria | Regra Determinística no Servidor |
 | :--- | :---: | :--- |
 | `GENERATE_STATUS_SUMMARY` | 1 (Autônoma) | Verificação numérica ($\pm 0{,}05$ p/ 1 casa; $\pm 0{,}01$ p/ 2 casas) + *rate limit*. |
-| `CREATE_DRAFT_RISK` | 1 (Autônoma) | Grava em `draft_risks` (cota máx. 3 por `state_version`, peso zero no simulador, expira em $\Delta v > 5$ ou 7 dias). |
+| `CREATE_DRAFT_RISK` | 1 (Autônoma) | Grava em `draft_risks` (cota atômica máx. 3 por `state_version` via `SELECT ... FOR UPDATE`, peso zero no simulador, expira em $\Delta v > 5$ ou 7 dias). |
 | `REQUEST_SCENARIO_SIMULATION` | 1 (Autônoma) | Cota de 2 cenários *what-if* por ciclo; persiste apenas em `simulation_scenarios`. |
-| `UPDATE_TASK_ESTIMATES` | 2 (Restrita) | Fila humana com $\Delta P_{50}/\Delta P_{85}/\Delta P_{95}$ (CRN); emite `UNVERIFIED_ESTIMATE_SHIFT_WARNING` se $|\Delta t_m|$ ou $|\Delta t_p| > 30\%$ sem evento empírico; deriva acumulada limitada a $\pm 20\%$ do $P_{85}$ sem dupla assinatura. |
-| `MODIFY_DEPENDENCY_GRAPH` | 2 (Restrita) | Validação de DAG acíclico (cíclicos descartados imediatamente) + fila humana. |
-| `ACTIVATE_OR_MITIGATE_RISK` | 2 (Restrita) | Promove rascunho ou altera risco após aprovação humana com $\Delta\mathrm{IC}_i$. |
+| `UPDATE_TASK_ESTIMATES` | 2 (Restrita) | Exige `0 < t_o <= t_m <= t_p`; fila humana com $\Delta\bar{F}/\Delta P_{50}/\Delta P_{85}/\Delta P_{95}/\Delta\mathrm{IC}_i$ (CRN); emite `UNVERIFIED_ESTIMATE_SHIFT_WARNING` se $|\Delta t_m|$ ou $|\Delta t_p| > 30\%$ sem evento empírico na allowlist (`CI_FAILURE`, `PR_ABANDONED`, `ISSUE_CANCELLED`, `PR_MERGED` em 7 dias); deriva acumulada $> \pm 20\%$ do $P_{85}$ exige dupla confirmação e justificativa $\ge 10$ chars. |
+| `MODIFY_DEPENDENCY_GRAPH` | 2 (Restrita) | Validação de DAG acíclico no enfileiramento e dentro da transação de aprovação (cíclicos descartados imediatamente com `SECURITY_POLICY_VIOLATION`) + fila humana. |
+| `ACTIVATE_OR_MITIGATE_RISK` | 2 (Restrita) | Promoção de `draft_risks` (`PROMOTED`, Opção A) ou alteração de risco existente executa `CompareCRN` fora da tx e enfileira proposta Cat. 2 (`422` sem `BASELINE`); tabela `risks` só recebe mutação na aprovação humana final. |
 | `UPDATE_PROJECT_BASELINE` | 2 (Restrita) | Dupla confirmação expressa do Gerente e justificativa própria no log. |
 | **Qualquer outro / fora do Schema** | **Inválida** | **Negação imediata (`REJECTED`)**, zero mutação, alerta e `SECURITY_POLICY_VIOLATION` em `audit_logs`. |
 

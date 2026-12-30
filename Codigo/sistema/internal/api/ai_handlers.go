@@ -2,10 +2,7 @@ package api
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +13,13 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
+const governedSystemPrompt = `Return ONLY a single raw JSON object (no markdown, no code fences, no extra keys).
+Allowed action_type values:
+- mode=summary: GENERATE_STATUS_SUMMARY
+- mode=draft_risk: CREATE_DRAFT_RISK (optional task_id, risk_prob in [0,1], risk_impact >= 0)
+- mode=what_if: UPDATE_TASK_ESTIMATES (task_id, new_t_o, new_t_m, new_t_p), MODIFY_DEPENDENCY_GRAPH (pred_id, succ_id), ACTIVATE_OR_MITIGATE_RISK (task_id, optional risk_id, risk_prob, risk_impact, is_active), UPDATE_PROJECT_BASELINE
+Include summary_text (<= 240 chars, Portuguese) and optional raw_rationale_unverified.`
+
 type aiAnalyzeReq struct {
 	Mode     string `json:"mode"` // "summary" | "draft_risk" | "what_if"
 	Provider string `json:"provider"`
@@ -23,12 +27,34 @@ type aiAnalyzeReq struct {
 }
 
 type aiPersistInput struct {
+	snap     govProjectSnapshot
+	actorID  string
+	mode     string
+	parsed   governance.ProposalPayload
+	decision governance.Decision
+	evalCtx  governance.EvalContext
+}
+
+type aiEvalReq struct {
+	req     aiAnalyzeReq
+	snap    govProjectSnapshot
+	actorID string
+	rawResp string
+}
+
+type govAuditBlock struct {
 	projectID string
 	actorID   string
 	mode      string
-	parsed    governance.ProposalPayload
-	decision  governance.Decision
-	tasks     []domain.Task
+	dec       governance.Decision
+}
+
+type draftRiskInsertSpec struct {
+	in     aiPersistInput
+	taskID string
+	desc   string
+	prob   float64
+	impact float64
 }
 
 func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
@@ -83,119 +109,122 @@ func (s *Server) handleAIAnalyze(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) runGovernedAIAnalysis(w http.ResponseWriter, r *http.Request, req aiAnalyzeReq) {
 	projectID := r.PathValue("projectID")
-	tasks, err := s.summaryTasks(r)
+	snap, err := s.loadGovSnapshot(r.Context(), projectID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed to load project tasks")
+		writeErr(w, http.StatusInternalServerError, "failed to load project governance context")
 		return
 	}
-	sysPrompt := `Return ONLY a single raw JSON object (no markdown, no code fences, no extra keys) matching: {"action_type":"GENERATE_STATUS_SUMMARY","summary_text":"<concise Portuguese tactical analysis <= 240 chars>"}. Allowed action_type values: GENERATE_STATUS_SUMMARY (for mode=summary), CREATE_DRAFT_RISK (for mode=draft_risk), UPDATE_TASK_ESTIMATES (for mode=what_if).`
 	rawResp, err := s.aiClient.Propose(r.Context(), aiProposeReq{
 		ProjectID: projectID, Provider: req.Provider, Model: req.Model,
-		SystemPrompt: sysPrompt, UserPrompt: formatAllowlistPrompt(req.Mode, tasks),
+		SystemPrompt: governedSystemPrompt, UserPrompt: formatAllowlistPrompt(req.Mode, snap.tasks),
 	})
 	if err != nil {
 		writeAIAgentError(w, err)
 		return
 	}
-	decision := governance.ClassifyProposal([]byte(rawResp), governance.EvalContext{})
-	var parsed governance.ProposalPayload
-	_ = json.Unmarshal([]byte(rawResp), &parsed)
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	if decision.Status != "REJECTED" {
-		in := aiPersistInput{projectID: projectID, actorID: claims.Sub, mode: req.Mode, parsed: parsed, decision: decision, tasks: tasks}
-		if code, msg := s.persistAIAnalysisOutput(r.Context(), in); code != 0 {
-			writeErr(w, code, msg)
-			return
+	s.evaluateAndRespondProposal(w, r.Context(), aiEvalReq{req: req, snap: snap, actorID: claims.Sub, rawResp: rawResp})
+}
+
+func (s *Server) evaluateAndRespondProposal(w http.ResponseWriter, ctx context.Context, ev aiEvalReq) {
+	parsed, parseErr := governance.ParseStrictProposal([]byte(ev.rawResp))
+	evalCtx := s.buildGovernanceEvalContext(ctx, ev.snap, parsed)
+	decision := governance.ClassifyProposal([]byte(ev.rawResp), evalCtx)
+	if parseErr == nil && decision.Status != governance.DecisionRejected && decision.Status != governance.DecisionQuotaExceeded {
+		if msg := validateActionModeAndOwnership(ev.req.Mode, parsed, ev.snap); msg != "" {
+			decision = governance.Decision{Status: governance.DecisionRejected, Category: 0, AuditEvent: "SECURITY_POLICY_VIOLATION", Reason: msg}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": decision.Status, "category": decision.Category, "audit_event": decision.AuditEvent,
-		"mutates_baseline_directly": decision.MutatesBaselineDirectly, "numeric_verified": decision.NumericVerificationPassed,
-		"summary_text": parsed.SummaryText, "action_type": parsed.ActionType, "reason": decision.Reason,
+	if decision.Status == governance.DecisionRejected || decision.Status == governance.DecisionQuotaExceeded {
+		s.auditGovernanceBlock(ctx, govAuditBlock{projectID: ev.snap.project.ID, actorID: ev.actorID, mode: ev.req.Mode, dec: decision})
+		writeGovernanceDecision(w, decision, parsed)
+		return
+	}
+	in := aiPersistInput{snap: ev.snap, actorID: ev.actorID, mode: ev.req.Mode, parsed: parsed, decision: decision, evalCtx: evalCtx}
+	if code, msg := s.persistAIAnalysisOutput(ctx, in); code != 0 {
+		writeErr(w, code, msg)
+		return
+	}
+	writeGovernanceDecision(w, decision, parsed)
+}
+
+func (s *Server) auditGovernanceBlock(ctx context.Context, blk govAuditBlock) {
+	_, _ = s.appendAuditEvent(ctx, auditEventInput{
+		projectID: blk.projectID, actorID: blk.actorID, actionType: blk.dec.AuditEvent,
+		payloadCanonical: marshalCanonicalMeta(map[string]string{"mode": blk.mode, "status": string(blk.dec.Status), "reason": blk.dec.Reason}),
 	})
 }
 
-func (s *Server) currentProjectStateVersion(ctx context.Context, projectID string) (int64, error) {
-	if s.pg != nil {
-		pg, ok := s.pg.(projectByIDPersister)
-		if !ok {
-			return 0, errors.New("project lookup persistence unavailable")
-		}
-		p, err := pg.GetProject(ctx, projectID)
-		if err != nil {
-			return 0, err
-		}
-		return max(p.StateVersion, 1), nil
-	}
-	s.store.mu.RLock()
-	p, ok := s.store.projects[projectID]
-	s.store.mu.RUnlock()
-	if ok && p.StateVersion >= 1 {
-		return p.StateVersion, nil
-	}
-	return 1, nil
+func writeGovernanceDecision(w http.ResponseWriter, dec governance.Decision, parsed governance.ProposalPayload) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": dec.Status, "category": dec.Category, "audit_event": dec.AuditEvent,
+		"mutates_baseline_directly": dec.MutatesBaselineDirectly, "numeric_verified": dec.NumericVerificationPassed,
+		"unverified_shift_warning": dec.UnverifiedShiftWarning, "requires_double_confirm": dec.RequiresDoubleConfirm,
+		"summary_text": parsed.SummaryText, "action_type": parsed.ActionType, "reason": dec.Reason,
+	})
 }
 
 func (s *Server) persistAIAnalysisOutput(ctx context.Context, in aiPersistInput) (int, string) {
-	stateVersion, err := s.currentProjectStateVersion(ctx, in.projectID)
-	if err != nil {
-		return http.StatusInternalServerError, "failed to load project state version"
-	}
 	if in.mode == "what_if" {
-		return s.persistWhatIfProposal(ctx, in, stateVersion)
+		return s.persistWhatIfProposal(ctx, in)
 	}
 	if in.mode == "draft_risk" {
-		return s.persistAIDraftRisk(ctx, in, stateVersion)
+		return s.persistAIDraftRisk(ctx, in)
 	}
 	return 0, ""
 }
 
-type aiPGInsertInput struct {
-	base         aiPersistInput
-	stateVersion int64
-	text         string
+func (s *Server) buildWhatIfDiffPayload(in aiPersistInput) (proposalDiffPayload, int, string) {
+	return buildWhatIfDiffPayloadPure(in)
 }
 
-func (s *Server) persistWhatIfProposal(ctx context.Context, in aiPersistInput, stateVersion int64) (int, string) {
-	summary := governance.SanitizeSummary(in.parsed.SummaryText)
+func (s *Server) persistWhatIfProposal(ctx context.Context, in aiPersistInput) (int, string) {
+	if s.pg != nil && !in.snap.hasBase {
+		return http.StatusUnprocessableEntity, "Execute uma simulação baseline antes de gerar propostas what-if."
+	}
+	diff, code, msg := s.buildWhatIfDiffPayload(in)
+	if code != 0 {
+		return code, msg
+	}
 	if s.pg != nil {
-		if code, msg := s.insertWhatIfProposalPG(ctx, aiPGInsertInput{base: in, stateVersion: stateVersion, text: summary}); code != 0 {
+		if code, msg := s.insertWhatIfProposalPG(ctx, in, diff); code != 0 {
 			return code, msg
 		}
 	} else {
-		prop := AIProposalRecord{
-			ID: newUUIDv4(), ProjectID: in.projectID, ActionType: "UPDATE_TASK_ESTIMATES",
-			Category: 2, BaseStateVersion: stateVersion, Summary: summary,
-			RawRationaleUnverified: in.parsed.SummaryText, Status: "PENDING_APPROVAL",
-			CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		}
-		s.store.mu.Lock()
-		s.store.proposals[in.projectID] = append(s.store.proposals[in.projectID], prop)
-		s.store.mu.Unlock()
+		s.storeMemoryProposal(in, diff)
 	}
-	if _, err := s.appendAuditEvent(ctx, auditEventInput{projectID: in.projectID, actorID: in.actorID, actionType: "AI_PROPOSAL_QUEUED", payloadCanonical: `{"mode":"what_if","category":2}`}); err != nil {
+	if _, err := s.appendAuditEvent(ctx, auditEventInput{projectID: in.snap.project.ID, actorID: in.actorID, actionType: "AI_PROPOSAL_QUEUED", payloadCanonical: marshalCanonicalMeta(map[string]any{"action_type": in.parsed.ActionType, "category": 2})}); err != nil {
 		return http.StatusInternalServerError, "failed to append audit log"
 	}
 	return 0, ""
 }
 
-func (s *Server) insertWhatIfProposalPG(ctx context.Context, in aiPGInsertInput) (int, string) {
-	gp, ok := s.pg.(governancePersister)
+func (s *Server) storeMemoryProposal(in aiPersistInput, diff proposalDiffPayload) {
+	prop := AIProposalRecord{
+		ID: newUUIDv4(), ProjectID: in.snap.project.ID, ActionType: in.parsed.ActionType,
+		Category: 2, BaseStateVersion: in.snap.project.StateVersion, Summary: diff.Summary,
+		Warning: diff.Warning, EmpiricalEvent: diff.EmpiricalEvent,
+		RequiresDoubleConfirm: diff.RequiresDoubleConfirm, Diff: diff.Diff,
+		DeltaMeanF: diff.DeltaMeanF, DeltaP50: diff.DeltaP50, DeltaP85: diff.DeltaP85,
+		DeltaP95: diff.DeltaP95, DeltaCritIndices: diff.DeltaCritIndices,
+		RawRationaleUnverified: in.parsed.RationaleText, Status: "PENDING_APPROVAL",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	s.store.mu.Lock()
+	s.store.proposals[in.snap.project.ID] = append(s.store.proposals[in.snap.project.ID], prop)
+	s.store.mu.Unlock()
+}
+
+func (s *Server) insertWhatIfProposalPG(ctx context.Context, in aiPersistInput, diff proposalDiffPayload) (int, string) {
+	gp, ok := s.govStore()
 	if !ok {
 		return http.StatusInternalServerError, "governance persistence unavailable"
 	}
-	scenarioID, err := gp.LatestBaselineScenarioID(ctx, in.base.projectID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return http.StatusUnprocessableEntity, "Execute uma simulação baseline antes de gerar propostas what-if."
-	}
-	if err != nil {
-		return http.StatusInternalServerError, "failed to resolve baseline scenario"
-	}
 	rec := storage.AIProposalStorageRecord{
-		ID: newUUIDv4(), ProjectID: in.base.projectID, ScenarioID: scenarioID,
-		ActionType: "UPDATE_TASK_ESTIMATES", Category: 2, BaseStateVersion: in.stateVersion,
-		ProposedDiff: marshalCanonicalMeta(proposalDiffPayload{Summary: in.text}),
-		RawRationaleUnverified: in.base.parsed.SummaryText, VerifierPassed: in.base.decision.NumericVerificationPassed, Status: "PENDING_APPROVAL",
+		ID: newUUIDv4(), ProjectID: in.snap.project.ID, ScenarioID: in.snap.baseline.ID,
+		ActionType: in.parsed.ActionType, Category: 2, BaseStateVersion: in.snap.project.StateVersion,
+		ProposedDiff: marshalCanonicalMeta(diff), RawRationaleUnverified: in.parsed.RationaleText,
+		VerifierPassed: true, Status: "PENDING_APPROVAL",
 	}
 	if _, err := gp.InsertAIProposal(ctx, rec); err != nil {
 		return http.StatusInternalServerError, "failed to persist AI proposal"
@@ -203,106 +232,83 @@ func (s *Server) insertWhatIfProposalPG(ctx context.Context, in aiPGInsertInput)
 	return 0, ""
 }
 
-func (s *Server) persistAIDraftRisk(ctx context.Context, in aiPersistInput, stateVersion int64) (int, string) {
-	desc := domain.TruncateCodepoints(governance.SanitizeSummary(in.parsed.SummaryText), 280)
-	if s.pg != nil {
-		if code, msg := s.insertDraftRiskPG(ctx, aiPGInsertInput{base: in, stateVersion: stateVersion, text: desc}); code != 0 {
-			return code, msg
-		}
-	} else {
-		now := time.Now().UTC()
-		draft := DraftRiskRecord{
-			ID: newUUIDv4(), ProjectID: in.projectID, Title: governance.SanitizeTitle(in.parsed.SummaryText),
-			Probability: 0.30, ImpactDays: 2.5, BaseStateVersion: stateVersion,
-			Status: "DRAFT", CreatedAt: now.Format(time.RFC3339), ExpiresAt: now.Add(7 * 24 * time.Hour).Format(time.RFC3339),
-		}
-		s.store.mu.Lock()
-		s.store.draftRisks[in.projectID] = append(s.store.draftRisks[in.projectID], draft)
-		s.store.mu.Unlock()
+func (s *Server) persistAIDraftRisk(ctx context.Context, in aiPersistInput) (int, string) {
+	if len(in.snap.tasks) == 0 {
+		return http.StatusUnprocessableEntity, "Cadastre ou sincronize ao menos uma tarefa antes de criar rascunhos de risco."
 	}
-	if _, err := s.appendAuditEvent(ctx, auditEventInput{projectID: in.projectID, actorID: in.actorID, actionType: "AI_DRAFT_RISK_QUEUED", payloadCanonical: `{"mode":"draft_risk"}`}); err != nil {
+	taskID := in.parsed.TaskID
+	if taskID == "" {
+		taskID = in.snap.tasks[0].ID
+	}
+	prob, impact := 0.30, 2.5
+	if in.parsed.RiskProb != nil {
+		prob = *in.parsed.RiskProb
+	}
+	if in.parsed.RiskImpact != nil {
+		impact = *in.parsed.RiskImpact
+	}
+	spec := draftRiskInsertSpec{in: in, taskID: taskID, desc: domain.TruncateCodepoints(governance.SanitizeSummary(in.parsed.SummaryText), 280), prob: prob, impact: impact}
+	if s.pg != nil {
+		return s.insertDraftRiskPG(ctx, spec)
+	}
+	return s.insertDraftRiskMemory(ctx, spec)
+}
+
+func (s *Server) insertDraftRiskPG(ctx context.Context, sp draftRiskInsertSpec) (int, string) {
+	gp, ok := s.govStore()
+	if !ok {
+		return http.StatusInternalServerError, "governance persistence unavailable"
+	}
+	_, err := gp.InsertDraftRiskWithQuota(ctx, storage.DraftRiskStorageRecord{
+		ID: newUUIDv4(), ProjectID: sp.in.snap.project.ID, TaskID: sp.taskID,
+		BaseStateVersion: sp.in.snap.project.StateVersion, DescriptionPlain: sp.desc,
+		ProbP: sp.prob, ImpactDays: sp.impact, Status: "DRAFT",
+	}, governance.MaxDraftRisksPerVersion)
+	if errors.Is(err, storage.ErrDraftQuotaExceeded) {
+		s.auditGovernanceBlock(ctx, govAuditBlock{projectID: sp.in.snap.project.ID, actorID: sp.in.actorID, mode: sp.in.mode, dec: governance.Decision{Status: governance.DecisionQuotaExceeded, AuditEvent: "QUOTA_EXCEEDED", Reason: err.Error()}})
+		return http.StatusTooManyRequests, "Cota de 3 rascunhos de risco ativos por versão atingida."
+	}
+	if err != nil {
+		return http.StatusInternalServerError, "failed to persist draft risk"
+	}
+	if _, err := s.appendAuditEvent(ctx, auditEventInput{projectID: sp.in.snap.project.ID, actorID: sp.in.actorID, actionType: "AI_DRAFT_RISK_QUEUED", payloadCanonical: `{"mode":"draft_risk"}`}); err != nil {
 		return http.StatusInternalServerError, "failed to append audit log"
 	}
 	return 0, ""
 }
 
-func (s *Server) insertDraftRiskPG(ctx context.Context, in aiPGInsertInput) (int, string) {
-	gp, ok := s.pg.(governancePersister)
-	if !ok {
-		return http.StatusInternalServerError, "governance persistence unavailable"
+func (s *Server) insertDraftRiskMemory(ctx context.Context, sp draftRiskInsertSpec) (int, string) {
+	now := time.Now().UTC()
+	draft := DraftRiskRecord{
+		ID: newUUIDv4(), ProjectID: sp.in.snap.project.ID, TaskID: sp.taskID, Title: sp.desc,
+		Probability: sp.prob, ImpactDays: sp.impact, BaseStateVersion: sp.in.snap.project.StateVersion,
+		Status: "DRAFT", CreatedAt: now.Format(time.RFC3339), ExpiresAt: now.Add(storage.DraftMaxAge).Format(time.RFC3339),
 	}
-	if len(in.base.tasks) == 0 {
-		return http.StatusUnprocessableEntity, "Cadastre ou sincronize ao menos uma tarefa antes de criar rascunhos de risco."
+	s.store.mu.Lock()
+	active := 0
+	for _, d := range s.store.draftRisks[sp.in.snap.project.ID] {
+		if d.Status == "DRAFT" && d.BaseStateVersion == draft.BaseStateVersion {
+			active++
+		}
 	}
-	_, err := gp.InsertDraftRisk(ctx, storage.DraftRiskStorageRecord{
-		ID: newUUIDv4(), ProjectID: in.base.projectID, TaskID: in.base.tasks[0].ID,
-		BaseStateVersion: in.stateVersion, DescriptionPlain: in.text, ProbP: 0.30, ImpactDays: 2.5, Status: "DRAFT",
-	})
-	if err != nil {
-		return http.StatusInternalServerError, "failed to persist draft risk"
+	if active >= governance.MaxDraftRisksPerVersion {
+		s.store.mu.Unlock()
+		s.auditGovernanceBlock(ctx, govAuditBlock{projectID: sp.in.snap.project.ID, actorID: sp.in.actorID, mode: sp.in.mode, dec: governance.Decision{Status: governance.DecisionQuotaExceeded, AuditEvent: "QUOTA_EXCEEDED", Reason: storage.ErrDraftQuotaExceeded.Error()}})
+		return http.StatusTooManyRequests, "Cota de 3 rascunhos de risco ativos por versão atingida."
+	}
+	s.store.draftRisks[sp.in.snap.project.ID] = append(s.store.draftRisks[sp.in.snap.project.ID], draft)
+	s.store.mu.Unlock()
+	if _, err := s.appendAuditEvent(ctx, auditEventInput{projectID: sp.in.snap.project.ID, actorID: sp.in.actorID, actionType: "AI_DRAFT_RISK_QUEUED", payloadCanonical: `{"mode":"draft_risk"}`}); err != nil {
+		return http.StatusInternalServerError, "failed to append audit log"
 	}
 	return 0, ""
-}
-
-func writeAIAgentError(w http.ResponseWriter, err error) {
-	var ae *aiAgentError
-	var networkError net.Error
-	switch {
-	case errors.As(err, &ae):
-		status, msg := mapAIAgentErrorCode(ae)
-		writeErr(w, status, msg)
-	case errors.As(err, &networkError) && networkError.Timeout():
-		writeErr(w, http.StatusGatewayTimeout, "O serviço de IA excedeu o tempo de resposta. Tente novamente.")
-	default:
-		writeErr(w, http.StatusBadGateway, "Serviço interno de IA indisponível.")
-	}
-}
-
-func mapAIAgentErrorCode(ae *aiAgentError) (int, string) {
-	switch ae.ErrorCode {
-	case "INTERNAL_AUTH":
-		return http.StatusBadGateway, "Falha de autenticação interna com o serviço de IA."
-	case "UNKNOWN_MODEL":
-		return http.StatusBadRequest, "provedor ou modelo de IA inválido"
-	case "UNAVAILABLE_MODEL":
-		return http.StatusServiceUnavailable, "modelo indisponível neste provedor"
-	case "MISSING_PROVIDER_KEY":
-		return http.StatusServiceUnavailable, "provedor de IA sem chave configurada"
-	case "RATE_LIMITED":
-		return http.StatusTooManyRequests, "AI rate limit exceeded (max 6 calls/min per project)"
-	case "INVALID_REQUEST", "MISSING_PROJECT_ID":
-		return http.StatusBadRequest, "invalid ai analyze payload"
-	default:
-		return aiUpstreamFailure(ae.UpstreamStatus)
-	}
-}
-
-func aiUpstreamFailure(status int) (int, string) {
-	switch status {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		return http.StatusBadGateway, "O provedor recusou os parâmetros enviados para este modelo."
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return http.StatusBadGateway, "O provedor recusou a credencial ou o acesso a esse modelo."
-	case http.StatusPaymentRequired:
-		return http.StatusBadGateway, "O provedor informou saldo insuficiente ou limite de crédito atingido."
-	case http.StatusNotFound:
-		return http.StatusServiceUnavailable, "O provedor não encontrou um endpoint disponível para este modelo e esta conta."
-	case http.StatusTooManyRequests:
-		return http.StatusTooManyRequests, "O provedor atingiu o limite de uso deste modelo. Aguarde ou selecione outro modelo."
-	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
-		return http.StatusGatewayTimeout, "O modelo excedeu o tempo de resposta no provedor."
-	case http.StatusServiceUnavailable:
-		return http.StatusServiceUnavailable, "O modelo está temporariamente indisponível no provedor."
-	default:
-		return http.StatusBadGateway, "O provedor não conseguiu concluir a geração."
-	}
 }
 
 func formatAllowlistPrompt(mode string, tasks []domain.Task) string {
 	var b strings.Builder
 	b.WriteString("mode=" + mode + "\n")
 	for _, t := range tasks {
-		b.WriteString(t.ExternalKey + ": " + governance.SanitizeTitle(t.TitleSanitized) + "\n")
+		b.WriteString(t.ID + " " + t.ExternalKey + ": " + governance.SanitizeTitle(t.TitleSanitized) + "\n")
 	}
 	return b.String()
 }

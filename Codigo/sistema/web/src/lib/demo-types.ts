@@ -108,6 +108,7 @@ export interface Proposal {
   summary: string;
   warning: "UNVERIFIED_ESTIMATE_SHIFT_WARNING" | null;
   empiricalEvent: boolean;
+  requiresDoubleConfirm?: boolean | undefined;
   diff: DiffRow[];
   impact: {
     p50: number;
@@ -119,6 +120,8 @@ export interface Proposal {
   rationale: string;
 }
 
+export type DraftRiskStatus = "DRAFT" | "PROMOTED" | "EXPIRED" | "REJECTED";
+
 export interface DraftRisk {
   id: string;
   projectId: string;
@@ -126,7 +129,7 @@ export interface DraftRisk {
   descriptionPlain: string;
   suggestedProbability: number;
   suggestedImpact: number;
-  status: "ACTIVE" | "DISCARDED" | "PROMOTED";
+  status: DraftRiskStatus;
   createdStateVersion: number;
   createdAt: string;
   expiresAt: string;

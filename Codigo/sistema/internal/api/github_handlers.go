@@ -139,15 +139,23 @@ func (s *Server) persistSyncedTasks(ctx context.Context, sc syncProjectCtx, task
 	}
 	now := time.Now().UTC()
 	if s.pg == nil {
-		s.store.mu.Lock()
-		s.store.tasks[sc.projectID] = tasks
-		sc.cfg.LastSyncAt = &now
-		sc.cfg.SyncStatus = "SYNCED"
-		s.store.github[sc.projectID] = sc.cfg
-		s.store.mu.Unlock()
+		s.persistSyncedTasksMemory(sc, tasks, now)
 		return nil
 	}
 	return s.persistSyncedTasksPG(ctx, syncedTasksBatch{sc: sc, tasks: tasks, now: now})
+}
+
+func (s *Server) persistSyncedTasksMemory(sc syncProjectCtx, tasks []domain.Task, now time.Time) {
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	s.store.tasks[sc.projectID] = tasks
+	if p, ok := s.store.projects[sc.projectID]; ok && len(tasks) > 0 {
+		p.StateVersion++
+		s.store.projects[sc.projectID] = p
+	}
+	sc.cfg.LastSyncAt = &now
+	sc.cfg.SyncStatus = "SYNCED"
+	s.store.github[sc.projectID] = sc.cfg
 }
 
 func (s *Server) persistSyncedTasksPG(ctx context.Context, b syncedTasksBatch) error {
@@ -168,6 +176,11 @@ func (s *Server) persistSyncedTasksPG(ctx context.Context, b syncedTasksBatch) e
 		EventType: "github.sync", PayloadMeta: meta, ObservedAt: b.now,
 	}); err != nil {
 		return err
+	}
+	if len(b.tasks) > 0 {
+		if err := s.bumpStateVersion(ctx, b.sc.projectID); err != nil {
+			return err
+		}
 	}
 	if b.sc.actorID == "" {
 		return nil

@@ -188,11 +188,19 @@ func (s *Server) persistAndRespondTask(w http.ResponseWriter, ctx context.Contex
 			writeErr(w, http.StatusInternalServerError, "failed to persist task")
 			return
 		}
+		if err := s.bumpStateVersion(ctx, t.ProjectID); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to advance project state version")
+			return
+		}
 		writeJSON(w, http.StatusCreated, t)
 		return
 	}
 	s.store.mu.Lock()
 	s.store.tasks[t.ProjectID] = append(s.store.tasks[t.ProjectID], t)
+	if p, ok := s.store.projects[t.ProjectID]; ok {
+		p.StateVersion++
+		s.store.projects[t.ProjectID] = p
+	}
 	s.store.mu.Unlock()
 	writeJSON(w, http.StatusCreated, t)
 }
@@ -246,6 +254,10 @@ func (s *Server) addDependencyPG(w http.ResponseWriter, ctx context.Context, dep
 		writeErr(w, http.StatusInternalServerError, "failed to persist dependency")
 		return
 	}
+	if err := s.bumpStateVersion(ctx, dep.ProjectID); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to advance project state version")
+		return
+	}
 	writeJSON(w, http.StatusCreated, dep)
 }
 
@@ -259,6 +271,10 @@ func (s *Server) addDependencyMemory(w http.ResponseWriter, projectID string, de
 		return
 	}
 	s.store.deps[projectID] = append(existingDeps, dep)
+	if p, ok := s.store.projects[projectID]; ok {
+		p.StateVersion++
+		s.store.projects[projectID] = p
+	}
 	s.store.mu.Unlock()
 	writeJSON(w, http.StatusCreated, dep)
 }
