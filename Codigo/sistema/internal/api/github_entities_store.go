@@ -122,15 +122,26 @@ func (s *Server) loadProjectGitHubEntities(ctx context.Context, projectID string
 }
 
 type simHistoryInput struct {
-	projectID  string
-	proj       domain.Project
-	res        simulation.Result
-	seed       int64
-	iterations int
-	isPartial  bool
+	projectID      string
+	proj           domain.Project
+	res            simulation.Result
+	seed           int64
+	iterations     int
+	correlationRho float64
+	distribution   []int
+	isPartial      bool
+}
+
+func metricsFromSimResult(res simulation.Result, rho float64) storage.ScenarioMetrics {
+	return storage.ScenarioMetrics{
+		TCPM: res.TCPM, MeanF: res.MeanF, MCSEMean: res.MCSEMean,
+		P50: res.P50, P85: res.P85, P95: res.P95, ProbTarget: res.ProbTarget,
+		CorrelationRho: rho,
+	}
 }
 
 func (s *Server) recordSimulationHistory(ctx context.Context, in simHistoryInput) error {
+	metrics := metricsFromSimResult(in.res, in.correlationRho)
 	if s.pg != nil {
 		gp, ok := s.pg.(governancePersister)
 		if !ok {
@@ -139,13 +150,14 @@ func (s *Server) recordSimulationHistory(ctx context.Context, in simHistoryInput
 		return gp.RecordSimulationResult(ctx, storage.SimulationPersistInput{
 			JobID: newUUIDv4(), ScenarioID: newUUIDv4(), ProjectID: in.projectID,
 			BaseStateVersion: max(in.proj.StateVersion, 1), Seed: in.seed, Iterations: in.iterations,
-			IsPartial: in.isPartial, TCPM: in.res.TCPM, MeanF: in.res.MeanF,
-			P50: in.res.P50, P85: in.res.P85, P95: in.res.P95, CritIndices: in.res.CritIndices,
+			IsPartial: in.isPartial, ScenarioMetrics: metrics,
+			Distribution: in.distribution, CritIndices: in.res.CritIndices,
 		})
 	}
 	entry := SimulationHistoryEntry{
-		ID: newUUIDv4(), ProjectID: in.projectID, TargetDays: in.proj.TargetDays,
-		TCPM: in.res.TCPM, P50: in.res.P50, P85: in.res.P85, P95: in.res.P95,
+		ID: newUUIDv4(), ProjectID: in.projectID, BaseStateVersion: max(in.proj.StateVersion, 1),
+		Seed: in.seed, Iterations: in.iterations, TargetDays: in.proj.TargetDays,
+		ScenarioMetrics: metrics, Distribution: in.distribution,
 		IsPartial: in.isPartial, CreatedAt: time.Now().UTC(),
 	}
 	s.store.mu.Lock()

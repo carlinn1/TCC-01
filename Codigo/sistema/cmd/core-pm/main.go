@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/carlinn1/tcc-sistema/internal/api"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
+	"github.com/carlinn1/tcc-sistema/internal/simulation"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
@@ -50,8 +52,20 @@ func logAIAgentMode(dbURL string) {
 	log.Println("[core-pm] AI_AGENT_URL not set; using offline stub (dev/test mode)")
 }
 
+func validateStartupCorrelationEnv() {
+	raw := strings.TrimSpace(os.Getenv("SIM_CORRELATION_RHO"))
+	if raw == "" {
+		return
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || simulation.ValidateCorrelationRho(v) != nil {
+		log.Fatalf("[core-pm] invalid SIM_CORRELATION_RHO=%q (must be finite in [0, 0.99])", raw)
+	}
+}
+
 func main() {
 	loadLocalEnvFile(".env")
+	validateStartupCorrelationEnv()
 	port := envOrDefault("PORT", "8080")
 	allowedOrigin := envOrDefault("CORS_ORIGIN", "http://localhost:3000")
 	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))

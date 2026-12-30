@@ -19,6 +19,7 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/audit"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
 	"github.com/carlinn1/tcc-sistema/internal/domain"
+	"github.com/carlinn1/tcc-sistema/internal/simulation"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
 )
 
@@ -32,6 +33,7 @@ type fakePGStore struct {
 	audits        map[string][]audit.LogEntry
 	simHistory    map[string][]storage.SimulationHistoryRow
 	scenarios     map[string]string
+	jobs          map[string]storage.SimulationJobRecord
 	proposals     map[string][]storage.AIProposalStorageRecord
 	drafts        map[string][]storage.DraftRiskStorageRecord
 	promotedRisks int
@@ -54,6 +56,7 @@ func newFakePGStore() *fakePGStore {
 		audits:          make(map[string][]audit.LogEntry),
 		simHistory:      make(map[string][]storage.SimulationHistoryRow),
 		scenarios:       make(map[string]string),
+		jobs:            make(map[string]storage.SimulationJobRecord),
 		proposals:       make(map[string][]storage.AIProposalStorageRecord),
 		drafts:          make(map[string][]storage.DraftRiskStorageRecord),
 	}
@@ -233,7 +236,8 @@ func (f *fakePGStore) RecordSimulationResult(_ context.Context, in storage.Simul
 	if !in.IsPartial {
 		f.simHistory[in.ProjectID] = append(f.simHistory[in.ProjectID], storage.SimulationHistoryRow{
 			ID: in.ScenarioID, ProjectID: in.ProjectID, TargetDays: f.projects[in.ProjectID].TargetDays,
-			TCPM: in.TCPM, P50: in.P50, P85: in.P85, P95: in.P95, IsPartial: false, CreatedAt: time.Now().UTC(),
+			ScenarioMetrics: storage.ScenarioMetrics{TCPM: in.TCPM, P50: in.P50, P85: in.P85, P95: in.P95},
+			IsPartial: false, CreatedAt: time.Now().UTC(),
 		})
 	}
 	return nil
@@ -251,6 +255,29 @@ func (f *fakePGStore) LatestBaselineScenarioID(_ context.Context, projectID stri
 	return id, nil
 }
 
+func (f *fakePGStore) EnqueueSimulationJob(_ context.Context, in storage.EnqueueJobInput) (storage.SimulationJobRecord, bool, error) {
+	for _, j := range f.jobs {
+		if j.ProjectID == in.ProjectID && j.BaseStateVersion == in.BaseStateVersion && (j.Status == "QUEUED" || j.Status == "RUNNING") {
+			return j, true, nil
+		}
+	}
+	rec := storage.SimulationJobRecord{
+		ID: in.ID, ProjectID: in.ProjectID, BaseStateVersion: in.BaseStateVersion,
+		Seed: in.Seed, Iterations: in.Iterations, CorrelationRho: in.CorrelationRho,
+		Status: "QUEUED", CreatedAt: time.Now().UTC(),
+	}
+	f.jobs[rec.ID] = rec
+	return rec, false, nil
+}
+
+func (f *fakePGStore) GetSimulationJob(_ context.Context, projectID, jobID string) (storage.SimulationJobRecord, error) {
+	rec, ok := f.jobs[jobID]
+	if !ok || rec.ProjectID != projectID {
+		return storage.SimulationJobRecord{}, sql.ErrNoRows
+	}
+	return rec, nil
+}
+
 func (f *fakePGStore) LatestBaselineScenario(_ context.Context, projectID string) (storage.BaselineScenarioRecord, error) {
 	id, ok := f.scenarios[projectID]
 	if !ok {
@@ -258,13 +285,13 @@ func (f *fakePGStore) LatestBaselineScenario(_ context.Context, projectID string
 	}
 	hist := f.simHistory[projectID]
 	if len(hist) == 0 {
-		return storage.BaselineScenarioRecord{SimulationHistoryRow: storage.SimulationHistoryRow{ID: id, ProjectID: projectID}, Seed: 42, Iterations: 2000}, nil
+		return storage.BaselineScenarioRecord{SimulationHistoryRow: storage.SimulationHistoryRow{ID: id, ProjectID: projectID}, Seed: int64(simulation.DefaultSeed), Iterations: simulation.DefaultIterations}, nil
 	}
 	last := hist[len(hist)-1]
 	return storage.BaselineScenarioRecord{
-		SimulationHistoryRow: last, Seed: 42, Iterations: 2000,
+		SimulationHistoryRow: last, Seed: int64(simulation.DefaultSeed), Iterations: simulation.DefaultIterations,
 		BaseStateVersion: f.projects[projectID].StateVersion,
-		MeanF: last.P50, CritIndices: map[string]float64{},
+		MeanF: last.P50, ProbTarget: last.ProbTarget, CorrelationRho: last.CorrelationRho, CritIndices: map[string]float64{},
 	}, nil
 }
 
@@ -500,6 +527,7 @@ func assertAIAndDraftAfterRestart(t *testing.T, fx pgRestartFixture) {
 
 // BDD-04/BDD-05: full PG16 persistence across core-pm restart without split-brain.
 func TestPGPersistenceSurvivesCorePMRestartWithoutSplitBrain(t *testing.T) {
+	t.Setenv("SIM_EXECUTION_MODE", "sync")
 	fx := seedPGRestartFixture(t)
 	if fx.pg.github[fx.projID].SyncStatus != "PENDING" {
 		t.Fatalf("expected sync_status=PENDING")

@@ -51,7 +51,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
 
 	sqlAcquireNextJob = `
 UPDATE simulation_jobs
-   SET status = 'RUNNING', started_at = now()
+   SET status = 'RUNNING', started_at = now(), heartbeat_at = now(), attempt_count = attempt_count + 1
  WHERE id = (
      SELECT id FROM simulation_jobs
       WHERE status = 'QUEUED'
@@ -59,14 +59,15 @@ UPDATE simulation_jobs
       LIMIT 1
         FOR UPDATE SKIP LOCKED
  )
-RETURNING id, project_id, base_state_version, seed, iterations`
+RETURNING id, project_id, base_state_version, seed, iterations, correlation_rho, attempt_count`
 
 	sqlCurrentStateVersion = `SELECT state_version FROM projects WHERE id = $1`
 
 	sqlInsertScenario = `
 INSERT INTO simulation_scenarios
-    (job_id, project_id, scenario_label, base_state_version, is_stale, t_cpm, mean_f, p50, p85, p95, crit_indices)
-VALUES ($1, $2, 'BASELINE', $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`
+    (job_id, project_id, scenario_label, base_state_version, is_stale, t_cpm, mean_f, mcse_mean, p50, p85, p95, prob_target, correlation_rho, distribution, crit_indices)
+VALUES ($1, $2, 'BASELINE', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb)
+ON CONFLICT (job_id, scenario_label) DO NOTHING`
 
 	sqlMarkJobStatus = `UPDATE simulation_jobs SET status = $2, finished_at = now() WHERE id = $1`
 
@@ -125,7 +126,7 @@ func (r *PostgresRepository) AcquireNextJob(ctx context.Context) (*simulation.Jo
 	var seed int64
 	var iters int
 	err := r.db.QueryRowContext(ctx, sqlAcquireNextJob).Scan(
-		&job.ID, &job.ProjectID, &job.BaseStateVersion, &seed, &iters,
+		&job.ID, &job.ProjectID, &job.BaseStateVersion, &seed, &iters, &job.CorrelationRho, &job.AttemptCount,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, simulation.ErrNoQueuedJobs
@@ -133,7 +134,10 @@ func (r *PostgresRepository) AcquireNextJob(ctx context.Context) (*simulation.Jo
 	if err != nil {
 		return nil, fmt.Errorf("acquire simulation job: %w", err)
 	}
-	job.Config = simulation.Config{ProjectID: job.ProjectID, Seed: uint64(seed), Iterations: iters, Workers: 4}
+	job.Config = simulation.Config{
+		ProjectID: job.ProjectID, Seed: uint64(seed), Iterations: iters,
+		CorrelationRho: job.CorrelationRho, Workers: 4,
+	}
 	return &job, nil
 }
 
@@ -146,16 +150,33 @@ func (r *PostgresRepository) CurrentStateVersion(ctx context.Context, projectID 
 	return version, nil
 }
 
-// SaveScenario persists Monte Carlo results and criticality indices in JSONB.
+// SaveScenario persists Monte Carlo results, compact histogram bins, and criticality indices in JSONB.
 func (r *PostgresRepository) SaveScenario(ctx context.Context, rec simulation.ScenarioRecord) error {
 	critJSON, err := json.Marshal(rec.Result.CritIndices)
 	if err != nil {
 		return fmt.Errorf("marshal crit_indices: %w", err)
 	}
+	distJSON := marshalCompactBins(rec.Distribution)
 	_, err = r.db.ExecContext(ctx, sqlInsertScenario,
 		rec.JobID, rec.ProjectID, rec.BaseStateVersion, rec.IsStale,
-		rec.Result.TCPM, rec.Result.MeanF, rec.Result.P50, rec.Result.P85, rec.Result.P95, string(critJSON))
+		rec.Result.TCPM, rec.Result.MeanF, rec.Result.MCSEMean,
+		rec.Result.P50, rec.Result.P85, rec.Result.P95,
+		rec.Result.ProbTarget, rec.CorrelationRho, distJSON, string(critJSON))
 	return err
+}
+
+func marshalCompactBins(bins []int) string {
+	if len(bins) > simulation.MaxDistributionBins {
+		bins = bins[:simulation.MaxDistributionBins]
+	}
+	if len(bins) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(bins)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 // MarkJobStatus transitions a simulation job to COMPLETED or FAILED.

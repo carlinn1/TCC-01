@@ -2,23 +2,39 @@ package simulation
 
 import (
 	"errors"
+	"math"
 	"sort"
 	"sync"
 
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 )
 
-const critEpsilon = 1e-9
+const (
+	// DefaultSeed is the canonical reproducible master seed across core-pm, sim-worker, and CRN.
+	DefaultSeed uint64 = 420042
+	// DefaultIterations is the standard Monte Carlo sample size (RF05 / RNF06).
+	DefaultIterations = 10000
+	// MinIterations and MaxIterations bound user-supplied iteration requests (CWE-400).
+	MinIterations = 100
+	MaxIterations = 100000
+	// DefaultDistributionBins and MaxDistributionBins keep JSONB payloads compact for mobile.
+	DefaultDistributionBins = 12
+	MaxDistributionBins     = 100
+	critEpsilon             = 1e-9
+)
 
 type Config struct {
-	ProjectID  string
-	Tasks      []domain.Task
-	Deps       []domain.Dependency
-	Risks      []domain.Risk
-	Lambda     float64
-	Seed       uint64
-	Iterations int
-	Workers    int
+	ProjectID      string
+	Tasks          []domain.Task
+	Deps           []domain.Dependency
+	Risks          []domain.Risk
+	Lambda         float64
+	TargetDays     float64
+	CorrelationRho float64
+	CorrMatrix     [][]float64
+	Seed           uint64
+	Iterations     int
+	Workers        int
 }
 
 type Result struct {
@@ -28,148 +44,12 @@ type Result struct {
 	P50         float64
 	P85         float64
 	P95         float64
+	ProbTarget  float64
 	CritIndices map[string]float64
 	Samples     []float64
 }
 
-type compiledGraph struct {
-	tasks     []domain.Task
-	order     []int
-	preds     [][]int
-	succs     [][]int
-	risksByID map[string][]domain.Risk
-}
-
-func compileGraph(cfg Config) (*compiledGraph, error) {
-	if err := domain.ValidateDAG(cfg.ProjectID, cfg.Tasks, cfg.Deps); err != nil {
-		return nil, err
-	}
-	tasks := append([]domain.Task(nil), cfg.Tasks...)
-	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
-	idxByID := make(map[string]int, len(tasks))
-	for i, t := range tasks {
-		idxByID[t.ID] = i
-	}
-	preds, succs := buildAdjacency(len(tasks), idxByID, cfg.Deps)
-	return &compiledGraph{
-		tasks:     tasks,
-		order:     topoOrder(len(tasks), preds, succs),
-		preds:     preds,
-		succs:     succs,
-		risksByID: groupActiveRisks(cfg.Risks),
-	}, nil
-}
-
-func buildAdjacency(n int, idxByID map[string]int, deps []domain.Dependency) ([][]int, [][]int) {
-	preds, succs := make([][]int, n), make([][]int, n)
-	seen := make(map[[2]int]struct{}, len(deps))
-	for _, d := range deps {
-		edge := [2]int{idxByID[d.PredID], idxByID[d.SuccID]}
-		if _, ok := seen[edge]; ok {
-			continue
-		}
-		seen[edge] = struct{}{}
-		succs[edge[0]] = append(succs[edge[0]], edge[1])
-		preds[edge[1]] = append(preds[edge[1]], edge[0])
-	}
-	return preds, succs
-}
-
-func topoOrder(n int, preds, succs [][]int) []int {
-	inDeg := make([]int, n)
-	queue := make([]int, 0, n)
-	for i := 0; i < n; i++ {
-		inDeg[i] = len(preds[i])
-		if inDeg[i] == 0 {
-			queue = append(queue, i)
-		}
-	}
-	order := make([]int, 0, n)
-	for len(queue) > 0 {
-		u := queue[0]
-		queue = append(queue[1:], decrementTopo(succs[u], inDeg)...)
-		order = append(order, u)
-	}
-	return order
-}
-
-func decrementTopo(neighbors []int, inDeg []int) []int {
-	var ready []int
-	for _, v := range neighbors {
-		inDeg[v]--
-		if inDeg[v] == 0 {
-			ready = append(ready, v)
-		}
-	}
-	return ready
-}
-
-func groupActiveRisks(risks []domain.Risk) map[string][]domain.Risk {
-	out := make(map[string][]domain.Risk)
-	for _, r := range risks {
-		if r.IsActive {
-			out[r.TaskID] = append(out[r.TaskID], r)
-		}
-	}
-	for k := range out {
-		sort.Slice(out[k], func(i, j int) bool { return out[k][i].ID < out[k][j].ID })
-	}
-	return out
-}
-
-func runCPM(g *compiledGraph, durations []float64) (float64, []bool) {
-	ef, total := forwardPass(g, durations)
-	crit := g.backwardPass(durations, ef, total)
-	return total, crit
-}
-
-func forwardPass(g *compiledGraph, durations []float64) ([]float64, float64) {
-	ef := make([]float64, len(g.tasks))
-	var total float64
-	for _, u := range g.order {
-		es := maxVal(ef, g.preds[u])
-		ef[u] = es + durations[u]
-		if ef[u] > total {
-			total = ef[u]
-		}
-	}
-	return ef, total
-}
-
-func (g *compiledGraph) backwardPass(durations, ef []float64, total float64) []bool {
-	n := len(g.tasks)
-	ls := make([]float64, n)
-	crit := make([]bool, n)
-	for i := n - 1; i >= 0; i-- {
-		u := g.order[i]
-		lf := minVal(ls, g.succs[u], total)
-		ls[u] = lf - durations[u]
-		crit[u] = (lf - ef[u]) <= critEpsilon
-	}
-	return crit
-}
-
-func maxVal(vals []float64, idxs []int) float64 {
-	var m float64
-	for _, idx := range idxs {
-		if vals[idx] > m {
-			m = vals[idx]
-		}
-	}
-	return m
-}
-
-func minVal(vals []float64, idxs []int, fallback float64) float64 {
-	m := fallback
-	for _, idx := range idxs {
-		if vals[idx] < m {
-			m = vals[idx]
-		}
-	}
-	return m
-}
-
-// Run executes deterministic concurrent Monte Carlo simulation (GF-01..GF-04, RNF08).
+// Run executes deterministic concurrent Monte Carlo simulation with optional Gaussian copula.
 func Run(cfg Config) (Result, error) {
 	if cfg.Iterations <= 0 {
 		return Result{}, errors.New("iterations must be > 0")
@@ -185,105 +65,200 @@ func Run(cfg Config) (Result, error) {
 		return Result{}, err
 	}
 	tCPM := computeDeterministicCPM(g, cfg.Lambda)
-	samples, critMatrix := runParallelIterations(g, cfg)
-	return aggregateOrdered(aggInput{g: g, tCPM: tCPM, samples: samples, critMatrix: critMatrix}), nil
-}
-
-func computeDeterministicCPM(g *compiledGraph, lambda float64) float64 {
-	durs := make([]float64, len(g.tasks))
-	for i, t := range g.tasks {
-		if !t.NeedsEstimate && t.Status != domain.StatusCancelled && t.Status != domain.StatusDone {
-			durs[i] = ((t.TO + lambda*t.TM + t.TP) / (lambda + 2.0)) * (1.0 - t.ProgressC)
-		}
-	}
-	total, _ := runCPM(g, durs)
-	return total
+	samples, critCounts := runParallelIterations(g, cfg)
+	return aggregateOrdered(aggInput{g: g, tCPM: tCPM, targetDays: cfg.TargetDays, samples: samples, critCounts: critCounts}), nil
 }
 
 type iterRangeJob struct {
-	g          *compiledGraph
-	cfg        Config
-	lo, hi     int
-	samples    []float64
-	critMatrix [][]bool
+	g         *compiledGraph
+	cfg       Config
+	lo, hi    int
+	samples   []float64
+	localCrit []int
 }
 
-func runParallelIterations(g *compiledGraph, cfg Config) ([]float64, [][]bool) {
+func runParallelIterations(g *compiledGraph, cfg Config) ([]float64, []int) {
 	samples := make([]float64, cfg.Iterations)
-	critMatrix := make([][]bool, cfg.Iterations)
+	workerCrit := make([][]int, cfg.Workers)
 	var wg sync.WaitGroup
 	chunk := (cfg.Iterations + cfg.Workers - 1) / cfg.Workers
-
 	for w := 0; w < cfg.Workers; w++ {
 		lo := w * chunk
 		if lo >= cfg.Iterations {
 			break
 		}
-		hi := min(lo+chunk, cfg.Iterations)
+		workerCrit[w] = make([]int, len(g.tasks))
 		wg.Add(1)
-		job := iterRangeJob{g: g, cfg: cfg, lo: lo, hi: hi, samples: samples, critMatrix: critMatrix}
 		go func(j iterRangeJob) {
 			defer wg.Done()
 			runIterationRange(j)
-		}(job)
+		}(iterRangeJob{g: g, cfg: cfg, lo: lo, hi: min(lo+chunk, cfg.Iterations), samples: samples, localCrit: workerCrit[w]})
 	}
 	wg.Wait()
-	return samples, critMatrix
+	return samples, mergeCritCounts(len(g.tasks), workerCrit)
+}
+
+func mergeCritCounts(n int, workerCrit [][]int) []int {
+	total := make([]int, n)
+	for _, wc := range workerCrit {
+		for i, c := range wc {
+			total[i] += c
+		}
+	}
+	return total
+}
+
+type workerBuf struct {
+	durs, eps []float64
+	sc        cpmScratch
+	rng       splitMix64
+}
+
+type sampleIterInput struct {
+	g           *compiledGraph
+	wb          *workerBuf
+	iterSeed    uint64
+	useEquicorr bool
+	factors     [2]float64
+}
+
+func recordCriticalFlags(g *compiledGraph, crit []bool, counts []int) {
+	for i := range g.tasks {
+		if g.isActive[i] && crit[i] {
+			counts[i]++
+		}
+	}
 }
 
 func runIterationRange(j iterRangeJob) {
-	durs := make([]float64, len(j.g.tasks))
+	n := len(j.g.tasks)
+	wb := workerBuf{
+		durs: make([]float64, n),
+		eps:  make([]float64, n),
+		sc:   cpmScratch{ef: make([]float64, n), ls: make([]float64, n), crit: make([]bool, n)},
+	}
+	useEquicorr := !j.g.useCholesky && j.cfg.CorrelationRho > 0
+	factors := [2]float64{math.Sqrt(j.cfg.CorrelationRho), math.Sqrt(1.0 - j.cfg.CorrelationRho)}
 	for k := j.lo; k < j.hi; k++ {
-		for i, t := range j.g.tasks {
-			rng := deriveEntityRNG(j.cfg.Seed, k, "TASK:"+t.ID)
-			d := samplePERTBeta(rng, t, j.cfg.Lambda)
-			d += sampleTaskRisks(riskSampleCtx{baseSeed: j.cfg.Seed, iter: k, task: t, risks: j.g.risksByID[t.ID]})
-			durs[i] = d
-		}
-		j.samples[k], j.critMatrix[k] = runCPM(j.g, durs)
+		iterSeed := DeriveIterationSeed(j.cfg.Seed, k)
+		sampleTaskDurations(sampleIterInput{g: j.g, wb: &wb, iterSeed: iterSeed, useEquicorr: useEquicorr, factors: factors})
+		sampleIterationRisks(j.g, &wb, iterSeed)
+		j.samples[k] = runCPMInto(j.g, wb.durs, &wb.sc)
+		recordCriticalFlags(j.g, wb.sc.crit, j.localCrit)
 	}
 }
 
-type riskSampleCtx struct {
-	baseSeed uint64
-	iter     int
-	task     domain.Task
-	risks    []domain.Risk
+type drawTaskCtx struct {
+	in drawTaskBase
+	z0 float64
 }
 
-func sampleTaskRisks(ctx riskSampleCtx) float64 {
-	if ctx.task.Status == domain.StatusCancelled || ctx.task.Status == domain.StatusDone {
+type drawTaskBase = sampleIterInput
+
+func sampleTaskDurations(in sampleIterInput) {
+	if in.g.useCholesky {
+		for i := range in.g.tasks {
+			in.wb.rng.state = DeriveEntitySeedFromKey(in.iterSeed, in.g.taskKeys[i])
+			in.wb.eps[i] = in.wb.rng.nextNorm()
+		}
+		applyCholeskyDurations(in.g, in.wb)
+		return
+	}
+	var z0 float64
+	if in.useEquicorr {
+		in.wb.rng.state = DeriveEntitySeedFromKey(in.iterSeed, in.g.latentKey)
+		z0 = in.wb.rng.nextNorm()
+	}
+	dc := drawTaskCtx{in: in, z0: z0}
+	for i, t := range in.g.tasks {
+		in.wb.durs[i] = dc.drawOne(i, t)
+	}
+}
+
+func applyCholeskyDurations(g *compiledGraph, wb *workerBuf) {
+	for i, t := range g.tasks {
+		if !g.isActive[i] {
+			wb.durs[i] = 0
+			continue
+		}
+		bp := g.params[i]
+		if bp.isConst {
+			wb.durs[i] = t.TO * (1.0 - t.ProgressC)
+			continue
+		}
+		var z float64
+		for k := 0; k <= i; k++ {
+			z += g.choleskyL[i][k] * wb.eps[k]
+		}
+		x := inverseBetaWithLBeta(invBetaInput{u: standardNormalCDF(z), a: bp.alpha, b: bp.beta, lbeta: bp.lbeta})
+		wb.durs[i] = (t.TO + x*bp.rangeVal) * (1.0 - t.ProgressC)
+	}
+}
+
+func (dc drawTaskCtx) drawOne(i int, t domain.Task) float64 {
+	if !dc.in.g.isActive[i] {
 		return 0
 	}
-	rem := 1.0 - ctx.task.ProgressC
-	var extra float64
-	for _, r := range ctx.risks {
-		if deriveEntityRNG(ctx.baseSeed, ctx.iter, "RISK:"+r.ID).nextFloat64() < r.ProbP {
-			extra += r.ImpactDays * rem
+	bp := dc.in.g.params[i]
+	if bp.isConst {
+		return t.TO * (1.0 - t.ProgressC)
+	}
+	dc.in.wb.rng.state = DeriveEntitySeedFromKey(dc.in.iterSeed, dc.in.g.taskKeys[i])
+	var x float64
+	if dc.in.useEquicorr {
+		z := dc.in.factors[0]*dc.z0 + dc.in.factors[1]*dc.in.wb.rng.nextNorm()
+		x = inverseBetaWithLBeta(invBetaInput{u: standardNormalCDF(z), a: bp.alpha, b: bp.beta, lbeta: bp.lbeta})
+	} else {
+		x = dc.in.wb.rng.sampleBeta(bp.alpha, bp.beta)
+	}
+	return (t.TO + x*bp.rangeVal) * (1.0 - t.ProgressC)
+}
+
+func sampleIterationRisks(g *compiledGraph, wb *workerBuf, iterSeed uint64) {
+	for _, r := range g.risks {
+		if !g.isActive[r.taskIdx] {
+			continue
+		}
+		wb.rng.state = DeriveEntitySeedFromKey(iterSeed, r.seedKey)
+		if wb.rng.nextFloat64() < r.prob {
+			wb.durs[r.taskIdx] += r.impact * (1.0 - g.tasks[r.taskIdx].ProgressC)
 		}
 	}
-	return extra
 }
 
 type aggInput struct {
 	g          *compiledGraph
 	tCPM       float64
+	targetDays float64
 	samples    []float64
-	critMatrix [][]bool
+	critCounts []int
 }
 
 func aggregateOrdered(in aggInput) Result {
+	n := len(in.samples)
 	meanF := kahanMean(in.samples)
 	sorted := append([]float64(nil), in.samples...)
 	sort.Float64s(sorted)
-	return Result{
-		TCPM:        in.tCPM,
-		MeanF:       meanF,
-		MCSEMean:    computeMCSE(in.samples, meanF),
-		P50:         percentile(sorted, 0.50),
-		P85:         percentile(sorted, 0.85),
-		P95:         percentile(sorted, 0.95),
-		CritIndices: computeCritIndices(in.g.tasks, in.critMatrix),
-		Samples:     in.samples,
+	crit := make(map[string]float64, len(in.g.tasks))
+	for i, t := range in.g.tasks {
+		crit[t.ID] = float64(in.critCounts[i]) / float64(n)
 	}
+	return Result{
+		TCPM: in.tCPM, MeanF: meanF, MCSEMean: computeMCSE(in.samples, meanF),
+		P50: percentile(sorted, 0.50), P85: percentile(sorted, 0.85), P95: percentile(sorted, 0.95),
+		ProbTarget: computeProbTarget(in.samples, in.targetDays), CritIndices: crit, Samples: in.samples,
+	}
+}
+
+func computeProbTarget(samples []float64, targetDays float64) float64 {
+	if len(samples) == 0 || !isFiniteFloat(targetDays) || targetDays <= 0 {
+		return 0
+	}
+	hits := 0
+	for _, v := range samples {
+		if v <= targetDays+critEpsilon {
+			hits++
+		}
+	}
+	return float64(hits) / float64(len(samples))
 }

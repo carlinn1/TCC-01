@@ -67,8 +67,9 @@ func TestGovernanceRecordSimulationUsesShortTxAndFiltersNonPartialHistory(t *tes
 
 	err := repo.RecordSimulationResult(context.Background(), SimulationPersistInput{
 		JobID: "j1", ScenarioID: "s1", ProjectID: "p1", BaseStateVersion: 2,
-		Seed: 42, Iterations: 2000, IsPartial: false, TCPM: 10, MeanF: 12, P50: 11, P85: 14, P95: 16,
-		CritIndices: map[string]float64{"t1": 0.9},
+		Seed: 42, Iterations: 2000, IsPartial: false,
+		ScenarioMetrics: ScenarioMetrics{TCPM: 10, MeanF: 12, P50: 11, P85: 14, P95: 16},
+		CritIndices:     map[string]float64{"t1": 0.9},
 	})
 	if err != nil {
 		t.Fatalf("RecordSimulationResult failed: %v", err)

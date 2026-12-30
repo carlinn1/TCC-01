@@ -40,6 +40,11 @@ type projectEventIfNewPersister interface {
 	InsertProjectEventIfNew(ctx context.Context, ev storage.ProjectEventRecord) (bool, error)
 }
 
+type simulationQueuePersister interface {
+	EnqueueSimulationJob(ctx context.Context, in storage.EnqueueJobInput) (storage.SimulationJobRecord, bool, error)
+	GetSimulationJob(ctx context.Context, projectID, jobID string) (storage.SimulationJobRecord, error)
+}
+
 type auditAppender interface {
 	AppendAuditLog(ctx context.Context, entry audit.LogEntry) (int64, string, error)
 }

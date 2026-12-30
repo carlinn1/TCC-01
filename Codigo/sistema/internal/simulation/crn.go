@@ -10,6 +10,7 @@ type CRNDiff struct {
 	DeltaP50         float64
 	DeltaP85         float64
 	DeltaP95         float64
+	DeltaProbTarget  float64
 	MCSEPaired       float64
 	DeltaCritIndices map[string]float64
 }
@@ -25,9 +26,13 @@ func CountUnestimatedActive(tasks []domain.Task) int {
 	return n
 }
 
-// CompareCRN computes paired deltas (scenarioB - scenarioA) with Common Random Numbers.
+// CompareCRN computes paired deltas (scenarioB - scenarioA) sharing seed, iterations, target, and copula.
 func CompareCRN(baseCfg, altCfg Config) (CRNDiff, error) {
-	altCfg.Seed, altCfg.Iterations = baseCfg.Seed, baseCfg.Iterations
+	altCfg.Seed = baseCfg.Seed
+	altCfg.Iterations = baseCfg.Iterations
+	altCfg.TargetDays = baseCfg.TargetDays
+	altCfg.CorrelationRho = baseCfg.CorrelationRho
+	altCfg.CorrMatrix = baseCfg.CorrMatrix
 	resA, err := Run(baseCfg)
 	if err != nil {
 		return CRNDiff{}, err
@@ -46,6 +51,7 @@ func CompareCRN(baseCfg, altCfg Config) (CRNDiff, error) {
 		DeltaP50:         resB.P50 - resA.P50,
 		DeltaP85:         resB.P85 - resA.P85,
 		DeltaP95:         resB.P95 - resA.P95,
+		DeltaProbTarget:  resB.ProbTarget - resA.ProbTarget,
 		MCSEPaired:       computeMCSE(diffs, deltaMean),
 		DeltaCritIndices: diffCritIndices(resA.CritIndices, resB.CritIndices),
 	}, nil

@@ -65,3 +65,10 @@ Na sincronização REST (`/repos/{owner}/{repo}/issues`), o `githubsync` complem
 ## 5. Fronteira de Escrita Humana em GitHub Projects v2 (`#19`)
 - A sincronização automatizada GitHub/CI → `core-pm` permanece estritamente uma **Sombra Digital** (zero escrita externa pela IA ou pelo simulador).
 - A criação/vinculação de quadros, adição de itens e movimentação de cartões em **GitHub Projects v2** (`/projects/$projectId/boards`) são operações **exclusivamente manuais e humanas**, sujeitas a RBAC por projeto (`MANAGER` cria/vincula; `MANAGER`/`DEVELOPER` adicionam e movem; `AUDITOR` apenas lê), token pessoal OAuth com escopo `project` (obtido apenas em `mode=connect`) em toda escrita e registro `GITHUB_BOARD_*` em `audit_logs` sem PII ou tokens.
+
+---
+
+## 6. Semântica de Simulação Probabilística e Cópula (`Issue #6`)
+- **`P(F ≤ meta)` (`prob_target`):** frequência simulada em `[0, 1]` de iterações com término `F^(k) <= target_days + 1e-9` (exibida em `%` na UI).
+- **Correlação (`correlation_rho`):** `ρ ∈ [0, 0.99]` aplica cópula gaussiana equicorrelacionada (`O(M)`) mantendo marginais PERT-Beta exatas via inversão híbrida Newton-Bisseção; `CompareCRN` herda obrigatoriamente `seed`, `iterations`, `target_days` e `correlation_rho` do baseline.
+- **Cenário `is_stale` e anti-*poison pill*:** se `state_version` avançar durante o cálculo no `sim-worker`, o cenário é salvo com `is_stale = TRUE` e `alerts = []`. Jobs travados sem *heartbeat* (`COALESCE(heartbeat_at, started_at) > 5 min`) voltam para `QUEUED` até `MAX_ATTEMPTS = 3`; acima disso são marcados `FAILED`.

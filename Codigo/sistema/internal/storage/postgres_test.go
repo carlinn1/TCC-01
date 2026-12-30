@@ -59,7 +59,7 @@ func (f *fakeDB) QueryContext(_ context.Context, query string, args ...any) (Row
 }
 
 func TestPostgresRepositoryAcquireJobSkipLocked(t *testing.T) {
-	db := &fakeDB{nextRow: fakeRow{vals: []any{"job-1", "proj-1", int64(3), int64(42), 10000}}}
+	db := &fakeDB{nextRow: fakeRow{vals: []any{"job-1", "proj-1", int64(3), int64(42), 10000, float64(0.3), 1}}}
 	repo, err := NewPostgresRepository(db)
 	if err != nil {
 		t.Fatalf("NewPostgresRepository failed: %v", err)

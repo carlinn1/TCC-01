@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createInitialDemoState } from "@/lib/demo-data";
 import { ApiError, apiRequest, isMockMode } from "@/lib/api-client";
 import {
@@ -9,6 +9,15 @@ import {
   type ApiDraftRisk,
   type ApiProposal,
 } from "@/lib/governance-api";
+import {
+  historyItemToScenario,
+  mapApiHistoryToItems,
+  mapApiSimulationToScenario,
+  pollSimulationJob,
+  selectLatestHistoryItem,
+  type ApiSimulationHistoryRow,
+  type ApiSimulationResp,
+} from "@/lib/simulation-api";
 import { approvalBlockReason, can, isDraftExpired, validatePert, wouldCreateCycle, type Permission } from "@/lib/governance";
 import type {
   DemoState,
@@ -70,18 +79,6 @@ interface ApiAuditLog {
   payload_canonical: string;
   prev_hash: string;
   hash: string;
-}
-
-interface ApiSimulationResp {
-  t_cpm: number;
-  mean_f: number;
-  mcse_mean: number;
-  p50: number;
-  p85: number;
-  p95: number;
-  crit_indices?: Record<string, number>;
-  distribution?: number[];
-  alerts?: Array<{ type: "P85_EXCEEDS_TARGET" | "HIGH_CRITICALITY_INDEX"; severity: "critical" | "warning"; message: string; task_id?: string }>;
 }
 
 const MAX_TASK_TITLE_LEN = 120;
@@ -237,6 +234,11 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>("light");
   const [runningSimulationId, setRunningSimulationId] = useState<string | null>(null);
+  const simPollAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    simPollAbortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     try {
@@ -454,14 +456,16 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     },
     loadProjectDetails: async (projectId) => {
       if (isMockMode || !session?.token || !projectId) return;
-      const [tasksRes, depsRes, propsRes, draftsRes, logsRes, eventsRes] = await Promise.all([
+      const [tasksRes, depsRes, propsRes, draftsRes, logsRes, eventsRes, historyRes] = await Promise.all([
         apiRequest<{ items?: ApiTask[] } | ApiTask[]>(`/api/v1/projects/${projectId}/tasks?limit=100&offset=0`).catch(() => []),
         apiRequest<ApiDependency[]>(`/api/v1/projects/${projectId}/dependencies`).catch(() => []),
         apiRequest<ApiProposal[]>(`/api/v1/projects/${projectId}/proposals`).catch(() => []),
         apiRequest<ApiDraftRisk[]>(`/api/v1/projects/${projectId}/draft-risks`).catch(() => []),
         apiRequest<ApiAuditLog[]>(`/api/v1/projects/${projectId}/audit-logs`).catch(() => []),
         apiRequest<ApiProjectEvent[]>(`/api/v1/projects/${projectId}/events`).catch(() => []),
+        apiRequest<ApiSimulationHistoryRow[]>(`/api/v1/projects/${projectId}/simulations/history`).catch(() => []),
       ]);
+      const mappedHistory = mapApiHistoryToItems(Array.isArray(historyRes) ? historyRes : []);
       const rawTasks = Array.isArray(tasksRes) ? tasksRes : (tasksRes.items ?? []);
       const mappedTasks = rawTasks.map((t) => ({
         id: t.id,
@@ -505,8 +509,14 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         observedAt: e.observed_at,
         payloadMeta: parseEventMetaSafe(e.payload_meta),
       }));
+      const latestHist = selectLatestHistoryItem(mappedHistory);
       setState((current) => ({
         ...current,
+        projects: current.projects.map((p) => {
+          if (p.id !== projectId) return p;
+          const hydratedScenario = latestHist && !p.scenario ? historyItemToScenario(latestHist, p.stateVersion) : p.scenario;
+          return { ...p, scenario: hydratedScenario, simulationHistory: mappedHistory };
+        }),
         tasks: [...current.tasks.filter((t) => t.projectId !== projectId), ...mappedTasks],
         dependencies: [...current.dependencies.filter((d) => d.projectId !== projectId), ...mappedDeps],
         proposals: [...current.proposals.filter((p) => p.projectId !== projectId), ...mappedProposals],
@@ -569,6 +579,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       return res.name;
     },
     logout: () => {
+      simPollAbortRef.current?.abort();
       window.localStorage.removeItem("tatica.jwt");
       window.localStorage.removeItem("tatica.session");
       setSession(null);
@@ -680,11 +691,21 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       if (projectTasks.length === 0) throw new ApiError(400, "Adicione ao menos uma tarefa antes de simular.");
       setRunningSimulationId(projectId);
       if (!isMockMode) {
+        simPollAbortRef.current?.abort();
+        const ctrl = new AbortController();
+        simPollAbortRef.current = ctrl;
         try {
-          const sim = await apiRequest<ApiSimulationResp>(`/api/v1/projects/${projectId}/simulations`, {
+          const initial = await apiRequest<ApiSimulationResp>(`/api/v1/projects/${projectId}/simulations`, {
             method: "POST",
             body: JSON.stringify({}),
           });
+          let sim = initial;
+          if (initial.job_id && (initial.status === "QUEUED" || initial.status === "RUNNING")) {
+            const done = await pollSimulationJob(projectId, initial.job_id, { signal: ctrl.signal });
+            if (!done.scenario) throw new ApiError(500, "O worker concluiu sem retornar o cenário.");
+            sim = done.scenario;
+          }
+          if (ctrl.signal.aborted) return;
           setState((current) => ({
             ...current,
             tasks: current.tasks.map((t) => {
@@ -694,30 +715,24 @@ export function DemoProvider({ children }: { children: ReactNode }) {
             }),
             projects: current.projects.map((item) => item.id !== projectId ? item : {
               ...item,
-              scenario: {
-                tCpm: sim.t_cpm,
-                meanF: sim.mean_f,
-                mcseMean: sim.mcse_mean,
-                p50: sim.p50,
-                p85: sim.p85,
-                p95: sim.p95,
-                isStale: false,
-                simulatedStateVersion: item.stateVersion,
-                simulatedAt: new Date().toISOString(),
-                distribution: sim.distribution && sim.distribution.length > 0 ? sim.distribution : [3, 8, 16, 29, 48, 73, 100, 88, 64, 39, 20, 8],
-                alerts: (sim.alerts ?? []).map((a, idx) => ({
-                  id: `al-real-${idx}`,
-                  type: a.type,
-                  severity: a.severity,
-                  title: a.type === "P85_EXCEEDS_TARGET" ? "P85 excede a meta contratual" : "Índice de criticidade elevado",
-                  description: a.message,
-                  ...(a.task_id ? { taskId: a.task_id } : {}),
-                })),
-              },
+              scenario: mapApiSimulationToScenario(sim, item.stateVersion),
             }),
           }));
+          const histRes = await apiRequest<ApiSimulationHistoryRow[]>(`/api/v1/projects/${projectId}/simulations/history`, { signal: ctrl.signal }).catch(() => null);
+          if (ctrl.signal.aborted) return;
+          if (Array.isArray(histRes)) {
+            const mappedHistory = mapApiHistoryToItems(histRes);
+            setState((current) => ({
+              ...current,
+              projects: current.projects.map((item) => item.id === projectId ? { ...item, simulationHistory: mappedHistory } : item),
+            }));
+          }
           return;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          throw err;
         } finally {
+          if (simPollAbortRef.current === ctrl) simPollAbortRef.current = null;
           setRunningSimulationId(null);
         }
       }

@@ -25,6 +25,7 @@ import {
   showError,
 } from "@/components/common";
 import { DistributionChart } from "@/components/distribution-chart";
+import { SimulationHistory } from "@/components/simulation-history";
 import { NewDependencyDialog, NewTaskDialog } from "@/components/project-dialogs";
 import { Button } from "@/components/ui/button";
 import {
@@ -75,6 +76,31 @@ export const Route = createFileRoute("/projects/$projectId/")({
   }),
   component: DashboardPage,
 });
+
+const LOW_PROB_TARGET_THRESHOLD = 0.5;
+
+function EmptyTasksState({
+  statusFilter,
+  onClearFilter,
+}: {
+  statusFilter: TaskStatusFilter;
+  onClearFilter: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-3">
+      <span>
+        {statusFilter !== "ALL"
+          ? `Nenhuma tarefa encontrada com o status "${taskStatusLabels[statusFilter]}".`
+          : "Nenhuma tarefa cadastrada neste projeto."}
+      </span>
+      {statusFilter !== "ALL" && (
+        <Button variant="outline" size="sm" onClick={onClearFilter}>
+          Limpar filtro
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function MetricCard({
   label,
@@ -206,7 +232,7 @@ function DashboardPage() {
             )}
             <Button onClick={simulate} disabled={running}>
               {running ? <RefreshCw className="animate-spin" /> : <Play />}
-              {running ? "Simulando 100 mil cenários…" : "Executar nova simulação"}
+              {running ? "Processando simulação…" : "Executar nova simulação"}
             </Button>
           </div>
         }
@@ -273,7 +299,7 @@ function DashboardPage() {
       ) : (
         <>
           <section
-            className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
+            className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6"
             aria-label="Quantis do motor Monte Carlo"
           >
             <MetricCard
@@ -302,6 +328,13 @@ function DashboardPage() {
               label="Cenário conservador"
               value={formatNumber(scenario.p95)}
               detail="P95 · cauda de risco"
+            />
+            <MetricCard
+              label="P(F ≤ meta)"
+              value={scenario.probTarget !== undefined ? formatNumber(scenario.probTarget * 100, 1) : "—"}
+              suffix={scenario.probTarget !== undefined ? "%" : ""}
+              detail={`Chance de cumprir ${formatNumber(project.targetDays)} d.u.`}
+              danger={scenario.probTarget !== undefined && scenario.probTarget < LOW_PROB_TARGET_THRESHOLD}
             />
           </section>
           <div className="mb-6 grid gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(300px,0.75fr)]">
@@ -371,6 +404,7 @@ function DashboardPage() {
               </div>
             </section>
           </div>
+          <SimulationHistory items={project.simulationHistory ?? []} targetDays={project.targetDays} currentStateVersion={project.stateVersion} />
         </>
       )}
       <section className="overflow-hidden rounded-xl border bg-card">
@@ -467,27 +501,15 @@ function DashboardPage() {
         <div className="divide-y md:hidden" aria-label="Lista móvel de tarefas">
           {visibleTasks.length === 0 ? (
             <div className="px-4 py-10 text-center text-xs text-muted-foreground">
-              <div className="flex flex-col items-center gap-3">
-                <span>
-                  {statusFilter !== "ALL"
-                    ? `Nenhuma tarefa encontrada com o status "${taskStatusLabels[statusFilter]}".`
-                    : "Nenhuma tarefa cadastrada neste projeto."}
-                </span>
-                {statusFilter !== "ALL" && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      navigate({
-                        to: ".",
-                        search: (previous) => ({ ...previous, status: "ALL", page: 1 }),
-                      })
-                    }
-                  >
-                    Limpar filtro
-                  </Button>
-                )}
-              </div>
+              <EmptyTasksState
+                statusFilter={statusFilter}
+                onClearFilter={() =>
+                  navigate({
+                    to: ".",
+                    search: (previous) => ({ ...previous, status: "ALL", page: 1 }),
+                  })
+                }
+              />
             </div>
           ) : (
             visibleTasks.map((task) => {
@@ -567,27 +589,15 @@ function DashboardPage() {
               {visibleTasks.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-10 text-center text-xs text-muted-foreground">
-                    <div className="flex flex-col items-center gap-3">
-                      <span>
-                        {statusFilter !== "ALL"
-                          ? `Nenhuma tarefa encontrada com o status "${taskStatusLabels[statusFilter]}".`
-                          : "Nenhuma tarefa cadastrada neste projeto."}
-                      </span>
-                      {statusFilter !== "ALL" && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            navigate({
-                              to: ".",
-                              search: (previous) => ({ ...previous, status: "ALL", page: 1 }),
-                            })
-                          }
-                        >
-                          Limpar filtro
-                        </Button>
-                      )}
-                    </div>
+                    <EmptyTasksState
+                      statusFilter={statusFilter}
+                      onClearFilter={() =>
+                        navigate({
+                          to: ".",
+                          search: (previous) => ({ ...previous, status: "ALL", page: 1 }),
+                        })
+                      }
+                    />
                   </td>
                 </tr>
               ) : (

@@ -1,4 +1,4 @@
-<!-- aegis-surface-hash: 69cae9789f667421 -->
+<!-- aegis-surface-hash: a2c72d7e1e4d35ec -->
 # Threat Model — Gêmeo Digital Governado (STRIDE × OWASP LLM 2025)
 
 > **Fonte de Verdade:** Seções 4.4 e 4.5 de [Docs/monografia/Main.tex](../../Docs/monografia/Main.tex).
@@ -79,3 +79,10 @@
 - **Concorrência otimista (`STALE`) e cota sem TOCTOU (CWE-362):** `InsertDraftRiskWithQuota`, `PromoteDraftRiskToProposalTx` e `ApplyApprovedProposalTx` travam `projects FOR UPDATE`. Transições `STALE`/`EXPIRED` são **commitadas** antes de retornar `409 Conflict`. Promoção de `draft_risk` (`GF-01` Opção A) enfileira proposta Cat. 2 (`ACTIVATE_OR_MITIGATE_RISK`, `422` sem `BASELINE`) sem tocar `risks` até a aprovação humana final.
 - **Zero dual-schema no frontend:** `draft_risks` usa exclusivamente `DRAFT | PROMOTED | EXPIRED | REJECTED`; mutações aguardam o backend (sem fire-and-forget nem IDs mock) e `raw_rationale_unverified` permanece recolhido em texto puro.
 - **Hardening pós-revisão Goldfish (`GF2-05..GF2-10`):** `mode=summary` impõe `validateModeActionMatch("summary", ...)` e falha fechado em erro de `loadGovSnapshot`; `bumpStateVersion` propaga erros (`500`) em `tasks`, `dependencies` e sync GitHub; `PromoteDraftRiskToProposalTx` valida `sv == BaseStateVersion` (`ErrVersionConflict` → `409`, eliminando TOCTOU pós-CRN); `ACTIVATE_OR_MITIGATE_RISK` exige `risk_id` ou (`task_id`, `risk_prob`, `risk_impact`); `ListAllRisksByProject` permite reativar riscos mitigados sem alimentar rascunhos ou inativos na simulação; expiração de rascunhos/propostas isolada em `governance_expiry.go` com paridade memória/PG e auditoria `QUOTA_EXCEEDED` em memória.
+
+---
+
+## 10. Fila `SKIP LOCKED`, Cópula Gaussiana e Proteção `CWE-400` (Issue `#6`)
+- **Contenção de CPU (`CWE-400`):** `iterations` limitado a `[100, 100000]`, `correlation_rho` finito em `[0, 0.99]`, `MaxCholeskyDim = 500` (rejeita matrizes não-PSD/assimétricas/excedentes), `allow_partial=true` síncrono limitado a `min(iterations, 2000)` e `SIM_CORRELATION_RHO` validado fail-closed no boot do `sim-worker`.
+- **Anti-TOCTOU, anti-*poison pill* e idempotência:** índice único parcial `idx_simulation_jobs_active_dedup` elimina corrida entre dois `POST`s simultâneos para o mesmo `(project_id, base_state_version)`; `ReclaimStaleRunningJobs` usa `COALESCE(heartbeat_at, started_at)` e limita tentativas em `MAX_ATTEMPTS = 3`; `CompleteJobTx` usa `ON CONFLICT (job_id, scenario_label) DO NOTHING` dentro da mesma transação ACID que atualiza `COMPLETED`.
+- **Anti-IDOR e anti-enumeração (`CWE-639`):** `GET /simulations/jobs/{jobID}` valida UUID (`400` antes de consultar PG, evitando `22P02`/`500`), exige papel no projeto (`403` para não-membro) e filtra `WHERE project_id = $1 AND id = $2` retornando `404` para `jobID` de outro projeto. `sim-worker` permanece restrito à `core-net` sob `gdg_app_login`.

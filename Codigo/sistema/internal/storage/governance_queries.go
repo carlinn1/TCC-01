@@ -16,6 +16,8 @@ type BaselineScenarioRecord struct {
 	BaseStateVersion int64
 	IsStale          bool
 	MeanF            float64
+	ProbTarget       float64
+	CorrelationRho   float64
 	CritIndices      map[string]float64
 }
 
@@ -44,14 +46,8 @@ SELECT r.id, t.project_id, r.task_id, r.prob_p, r.impact_days, r.is_active
 
 	sqlLatestBaselineScenario = `
 SELECT ss.id, ss.project_id, sj.seed, sj.iterations, p.target_days, ss.base_state_version, ss.is_stale,
-       ss.t_cpm, ss.mean_f, ss.p50, ss.p85, ss.p95, COALESCE(ss.crit_indices::text, '{}')
-  FROM simulation_scenarios ss
-  JOIN simulation_jobs sj ON sj.id = ss.job_id
-  JOIN projects p ON p.id = ss.project_id
- WHERE ss.project_id = $1
-   AND ss.scenario_label = 'BASELINE'
-   AND COALESCE(ss.is_partial, FALSE) = FALSE
- ORDER BY ss.created_at DESC
+       ss.t_cpm, ss.mean_f, ss.p50, ss.p85, ss.p95, ss.prob_target, ss.correlation_rho, COALESCE(ss.crit_indices::text, '{}')` + sqlBaselineScenarioFrom + `
+ ORDER BY ss.base_state_version DESC, ss.created_at DESC
  LIMIT 1`
 
 	sqlCountActiveDraftRisks = `
@@ -105,7 +101,7 @@ func (r *PostgresRepository) LatestBaselineScenario(ctx context.Context, project
 	var critRaw string
 	err := r.db.QueryRowContext(ctx, sqlLatestBaselineScenario, projectID).Scan(
 		&rec.ID, &rec.ProjectID, &rec.Seed, &rec.Iterations, &rec.TargetDays, &rec.BaseStateVersion,
-		&rec.IsStale, &rec.TCPM, &rec.MeanF, &rec.P50, &rec.P85, &rec.P95, &critRaw,
+		&rec.IsStale, &rec.TCPM, &rec.MeanF, &rec.P50, &rec.P85, &rec.P95, &rec.ProbTarget, &rec.CorrelationRho, &critRaw,
 	)
 	if err != nil {
 		return BaselineScenarioRecord{}, err

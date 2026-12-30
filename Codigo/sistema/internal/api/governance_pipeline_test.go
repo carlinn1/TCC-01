@@ -108,7 +108,11 @@ func TestGovernanceDraftQuotaAndPromotionOptionA(t *testing.T) {
 	// Simulate baseline, then promote draft into queued Cat. 2 proposal with CRN deltas.
 	mustStatus(t, doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/gp1/simulations", tok, `{}`}), http.StatusOK)
 	srv.store.mu.Lock()
-	srv.store.simHistory["gp1"] = append(srv.store.simHistory["gp1"], SimulationHistoryEntry{TargetDays: 12, TCPM: 9, P50: 9, P85: 11, P95: 12, CreatedAt: time.Now().UTC()})
+	srv.store.simHistory["gp1"] = append(srv.store.simHistory["gp1"], SimulationHistoryEntry{
+		TargetDays: 12,
+		ScenarioMetrics: storage.ScenarioMetrics{TCPM: 9, P50: 9, P85: 11, P95: 12},
+		CreatedAt: time.Now().UTC(),
+	})
 	srv.store.mu.Unlock()
 	promo := doJSON(srv, jsonReq{http.MethodPost, "/api/v1/projects/gp1/draft-risks/" + drafts[0].ID + "/decide", tok, `{"decision":"PROMOTED"}`})
 	mustStatus(t, promo, http.StatusOK)

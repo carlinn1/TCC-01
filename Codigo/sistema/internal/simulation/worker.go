@@ -21,6 +21,8 @@ type Job struct {
 	ID               string
 	ProjectID        string
 	BaseStateVersion int64
+	AttemptCount     int
+	CorrelationRho   float64
 	Config           Config
 	TargetDays       float64
 	CritThreshold    float64
@@ -32,7 +34,9 @@ type ScenarioRecord struct {
 	ProjectID        string
 	BaseStateVersion int64
 	IsStale          bool
+	CorrelationRho   float64
 	Result           Result
+	Distribution     []int
 	Alerts           []Alert
 	FinishedAt       time.Time
 }
@@ -43,6 +47,19 @@ type JobStore interface {
 	CurrentStateVersion(ctx context.Context, projectID string) (int64, error)
 	SaveScenario(ctx context.Context, rec ScenarioRecord) error
 	MarkJobStatus(ctx context.Context, jobID string, status JobStatus) error
+}
+
+// CompleteJobInput groups arguments for atomic completion persistence (R15).
+type CompleteJobInput struct {
+	Rec           *ScenarioRecord
+	TargetDays    float64
+	CritThreshold float64
+}
+
+// AtomicJobStore optionally persists scenario completion and job status inside one ACID tx (GF-03).
+type AtomicJobStore interface {
+	CompleteJobTx(ctx context.Context, in CompleteJobInput) error
+	FailJob(ctx context.Context, jobID, errMsg string) error
 }
 
 // ErrNoQueuedJobs signals an empty queue.
@@ -69,32 +86,55 @@ func (w *Worker) ProcessNext(ctx context.Context) (*ScenarioRecord, error) {
 	}
 	res, err := Run(job.Config)
 	if err != nil {
-		_ = w.store.MarkJobStatus(ctx, job.ID, JobFailed)
+		w.markFailed(ctx, job.ID, err.Error())
 		return nil, err
 	}
 	return w.persistScenario(ctx, job, res)
 }
 
+func (w *Worker) markFailed(ctx context.Context, jobID, reason string) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if atomic, ok := w.store.(AtomicJobStore); ok {
+		_ = atomic.FailJob(persistCtx, jobID, reason)
+		return
+	}
+	_ = w.store.MarkJobStatus(persistCtx, jobID, JobFailed)
+}
+
 func (w *Worker) persistScenario(ctx context.Context, job *Job, res Result) (*ScenarioRecord, error) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	rec := ScenarioRecord{
+		JobID: job.ID, ProjectID: job.ProjectID, BaseStateVersion: job.BaseStateVersion,
+		CorrelationRho: job.CorrelationRho, Result: res,
+		Distribution: ComputeHistogramBins(res.Samples, DefaultDistributionBins),
+		FinishedAt:   time.Now().UTC(),
+	}
+	if atomic, ok := w.store.(AtomicJobStore); ok {
+		if err := atomic.CompleteJobTx(persistCtx, CompleteJobInput{Rec: &rec, TargetDays: job.TargetDays, CritThreshold: job.CritThreshold}); err != nil {
+			w.markFailed(ctx, job.ID, err.Error())
+			return nil, err
+		}
+		return &rec, nil
+	}
+	return w.persistNonAtomic(persistCtx, job, rec)
+}
+
+func (w *Worker) persistNonAtomic(ctx context.Context, job *Job, rec ScenarioRecord) (*ScenarioRecord, error) {
 	currentVersion, err := w.store.CurrentStateVersion(ctx, job.ProjectID)
 	if err != nil {
-		_ = w.store.MarkJobStatus(ctx, job.ID, JobFailed)
+		w.markFailed(ctx, job.ID, err.Error())
 		return nil, err
 	}
-	isStale := job.BaseStateVersion < currentVersion
-	rec := ScenarioRecord{
-		JobID:            job.ID,
-		ProjectID:        job.ProjectID,
-		BaseStateVersion: job.BaseStateVersion,
-		IsStale:          isStale,
-		Result:           res,
-		Alerts:           EvaluateAlerts(res, AlertPolicy{TargetDays: job.TargetDays, CritThreshold: job.CritThreshold, IsStale: isStale}),
-		FinishedAt:       time.Now().UTC(),
-	}
+	rec.IsStale = job.BaseStateVersion < currentVersion
+	rec.Alerts = EvaluateAlerts(rec.Result, AlertPolicy{TargetDays: job.TargetDays, CritThreshold: job.CritThreshold, IsStale: rec.IsStale})
 	if err := w.store.SaveScenario(ctx, rec); err != nil {
-		_ = w.store.MarkJobStatus(ctx, job.ID, JobFailed)
+		w.markFailed(ctx, job.ID, err.Error())
 		return nil, err
 	}
-	_ = w.store.MarkJobStatus(ctx, job.ID, JobCompleted)
+	if err := w.store.MarkJobStatus(ctx, job.ID, JobCompleted); err != nil {
+		return nil, err
+	}
 	return &rec, nil
 }

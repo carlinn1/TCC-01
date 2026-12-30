@@ -75,6 +75,7 @@ func (s *Server) registerEntityRoutes(anyRole roleMiddleware) {
 	s.mux.Handle("GET /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleListDependencies)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/dependencies", anyRole(http.HandlerFunc(s.handleAddDependency)))
 	s.mux.Handle("POST /api/v1/projects/{projectID}/simulations", anyRole(http.HandlerFunc(s.handleRunSimulation)))
+	s.mux.Handle("GET /api/v1/projects/{projectID}/simulations/jobs/{jobID}", anyRole(http.HandlerFunc(s.handleGetSimulationJob)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/simulations/history", anyRole(http.HandlerFunc(s.handleSimulationHistory)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/events", anyRole(http.HandlerFunc(s.handleListProjectEvents)))
 	s.mux.Handle("GET /api/v1/projects/{projectID}/activity", anyRole(http.HandlerFunc(s.handleListActivity)))

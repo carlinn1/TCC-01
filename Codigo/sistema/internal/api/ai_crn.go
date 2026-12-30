@@ -46,6 +46,29 @@ func (s *Server) loadGovSnapshot(ctx context.Context, projectID string) (govProj
 	return snap, nil
 }
 
+func buildMemoryBaselineRecord(projectID string, pStateVer int64, last SimulationHistoryEntry) storage.BaselineScenarioRecord {
+	seed := last.Seed
+	if seed <= 0 {
+		seed = int64(simulation.DefaultSeed)
+	}
+	iters := last.Iterations
+	if iters <= 0 {
+		iters = simulation.DefaultIterations
+	}
+	baseVer := last.BaseStateVersion
+	if baseVer <= 0 {
+		baseVer = pStateVer
+	}
+	return storage.BaselineScenarioRecord{
+		SimulationHistoryRow: storage.SimulationHistoryRow{
+			ID: "mem-base", ProjectID: projectID, TargetDays: last.TargetDays,
+			BaseStateVersion: baseVer, ScenarioMetrics: last.ScenarioMetrics,
+		},
+		Seed: seed, Iterations: iters, BaseStateVersion: baseVer,
+		CorrelationRho: last.CorrelationRho, ProbTarget: last.ProbTarget, MeanF: last.MeanF,
+	}
+}
+
 func (s *Server) loadGovSnapshotMemory(projectID string) govProjectSnapshot {
 	s.store.mu.RLock()
 	defer s.store.mu.RUnlock()
@@ -61,15 +84,8 @@ func (s *Server) loadGovSnapshotMemory(projectID string) govProjectSnapshot {
 		allRisks: append([]domain.Risk(nil), s.store.risks[projectID]...),
 	}
 	if hist := s.store.simHistory[projectID]; len(hist) > 0 {
-		last := hist[len(hist)-1]
 		snap.hasBase = true
-		snap.baseline = storage.BaselineScenarioRecord{
-			SimulationHistoryRow: storage.SimulationHistoryRow{
-				ID: "mem-base", ProjectID: projectID, TargetDays: last.TargetDays,
-				TCPM: last.TCPM, P50: last.P50, P85: last.P85, P95: last.P95,
-			},
-			Seed: 42, Iterations: 2000, BaseStateVersion: p.StateVersion,
-		}
+		snap.baseline = buildMemoryBaselineRecord(projectID, p.StateVersion, hist[len(hist)-1])
 	}
 	return snap
 }
@@ -118,7 +134,7 @@ func findTaskByID(tasks []domain.Task, id string) (domain.Task, bool) {
 }
 
 func baseSimConfig(snap govProjectSnapshot) simulation.Config {
-	seed, iters := uint64(42), 2000
+	seed, iters, rho := simulation.DefaultSeed, simulation.DefaultIterations, 0.0
 	if snap.hasBase {
 		if snap.baseline.Seed > 0 {
 			seed = uint64(snap.baseline.Seed)
@@ -126,10 +142,12 @@ func baseSimConfig(snap govProjectSnapshot) simulation.Config {
 		if snap.baseline.Iterations > 0 {
 			iters = snap.baseline.Iterations
 		}
+		rho = snap.baseline.CorrelationRho
 	}
 	return simulation.Config{
 		ProjectID: snap.project.ID, Tasks: snap.tasks, Deps: snap.deps, Risks: snap.risks,
-		Lambda: snap.project.Lambda, Seed: seed, Iterations: iters, Workers: 4,
+		Lambda: snap.project.Lambda, TargetDays: snap.project.TargetDays,
+		CorrelationRho: rho, Seed: seed, Iterations: iters, Workers: 4,
 	}
 }
 

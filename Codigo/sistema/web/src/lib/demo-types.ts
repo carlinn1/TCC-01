@@ -27,6 +27,28 @@ export interface ScenarioAlert {
   taskId?: string;
 }
 
+export type SimulationJobStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
+
+export interface SimulationHistoryItem {
+  id: string;
+  jobId?: string | undefined;
+  baseStateVersion: number;
+  seed: number;
+  iterations: number;
+  targetDays: number;
+  tCpm: number;
+  meanF: number;
+  mcseMean: number;
+  p50: number;
+  p85: number;
+  p95: number;
+  probTarget: number;
+  correlationRho: number;
+  distribution: number[];
+  isStale: boolean;
+  createdAt: string;
+}
+
 export interface Scenario {
   tCpm: number;
   meanF: number;
@@ -34,6 +56,10 @@ export interface Scenario {
   p50: number;
   p85: number;
   p95: number;
+  probTarget?: number | undefined;
+  iterations?: number | undefined;
+  seed?: number | undefined;
+  correlationRho?: number | undefined;
   isStale: boolean;
   simulatedStateVersion: number;
   simulatedAt: string;
@@ -55,6 +81,7 @@ export interface Project {
   lastSyncAt: string;
   syncStatus: "SYNCED" | "SYNCING" | "ERROR";
   scenario: Scenario | null;
+  simulationHistory?: SimulationHistoryItem[] | undefined;
   userRole?: Role | undefined;
   iconDataUrl?: string | undefined;
 }
