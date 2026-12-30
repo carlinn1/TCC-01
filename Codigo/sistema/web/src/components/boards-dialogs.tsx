@@ -26,6 +26,7 @@ export interface BoardStatusOption {
   id: string;
   name: string;
   color?: string;
+  description?: string;
 }
 
 export interface AvailableBoardItem {
@@ -196,10 +197,10 @@ export function CreateBoardDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-md max-h-[90vh] flex flex-col overflow-hidden p-5 sm:p-6">
+        <DialogHeader className="min-w-0 shrink-0 pr-6">
           <DialogTitle className="flex items-center gap-2">
-            <Kanban className="h-4 w-4 text-primary" />
+            <Kanban className="h-4 w-4 shrink-0 text-primary" />
             Criar quadro no GitHub Projects
           </DialogTitle>
           <DialogDescription>
@@ -208,7 +209,7 @@ export function CreateBoardDialog({
         </DialogHeader>
 
         {partial ? (
-          <div className="space-y-4">
+          <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden pr-0.5">
             <div className="rounded-lg border border-warning/40 bg-warning-soft p-3 text-xs leading-5 text-warning">
               <div className="flex items-center gap-2 font-semibold">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -232,7 +233,7 @@ export function CreateBoardDialog({
             </DialogFooter>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden pr-0.5">
             <div className="space-y-2">
               <Label htmlFor="board-title">Título do quadro</Label>
               <Input
@@ -321,17 +322,17 @@ export function LinkBoardDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-lg max-h-[90vh] flex flex-col overflow-hidden p-5 sm:p-6">
+        <DialogHeader className="min-w-0 shrink-0 pr-6">
           <DialogTitle className="flex items-center gap-2">
-            <Link2 className="h-4 w-4 text-primary" />
+            <Link2 className="h-4 w-4 shrink-0 text-primary" />
             Vincular quadro existente
           </DialogTitle>
           <DialogDescription>
             Selecione um quadro já existente na sua conta ou organização do GitHub para vincular a este repositório.
           </DialogDescription>
         </DialogHeader>
-        <div className="max-h-72 space-y-2 overflow-y-auto py-2">
+        <div className="min-h-0 min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden py-2">
           {loading ? (
             <p className="py-6 text-center text-xs text-muted-foreground">Consultando quadros disponíveis no GitHub…</p>
           ) : boards.length === 0 ? (
@@ -340,9 +341,9 @@ export function LinkBoardDialog({
             boards.map((b) => {
               const safeUrl = safeExternalUrl(b.url);
               return (
-                <div key={b.id} className="flex items-center justify-between gap-3 rounded-lg border bg-background/60 p-3">
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-medium">{b.title}</div>
+                <div key={b.id} className="flex w-full min-w-0 items-center justify-between gap-3 rounded-lg border bg-background/60 p-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium" title={b.title}>{b.title}</div>
                     <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
                       <span className="font-mono">#{b.number}</span>
                       {safeUrl && (
@@ -352,7 +353,7 @@ export function LinkBoardDialog({
                       )}
                     </div>
                   </div>
-                  <Button type="button" size="sm" onClick={() => void handleLink(b)} disabled={linkingId !== null}>
+                  <Button type="button" size="sm" className="shrink-0" onClick={() => void handleLink(b)} disabled={linkingId !== null}>
                     {linkingId === b.id ? "Vinculando…" : "Vincular"}
                   </Button>
                 </div>
@@ -558,123 +559,124 @@ export function AddBoardItemDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-xl max-h-[90vh] flex flex-col overflow-hidden p-5 sm:p-6">
+        <DialogHeader className="min-w-0 shrink-0 pr-6">
           <DialogTitle className="flex items-center gap-2">
-            <Plus className="h-4 w-4 text-primary" />
+            <Plus className="h-4 w-4 shrink-0 text-primary" />
             Adicionar item ao quadro
           </DialogTitle>
           <DialogDescription>
             Adicione uma issue/PR já sincronizada ou crie um rascunho direto no quadro do GitHub.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-2 gap-2 rounded-lg border bg-secondary/40 p-1">
-            <button
-              type="button"
-              onClick={() => setKind("draft")}
-              className={cn("rounded-md px-3 py-1.5 text-xs font-medium transition-colors", kind === "draft" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}
-            >
-              Rascunho rápido
-            </button>
-            <button
-              type="button"
-              onClick={() => setKind("issue")}
-              className={cn("rounded-md px-3 py-1.5 text-xs font-medium transition-colors", kind === "issue" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}
-            >
-              Issue / PR existente
-            </button>
+        <form onSubmit={handleSubmit} className="flex min-h-0 min-w-0 w-full flex-1 flex-col gap-4 overflow-hidden">
+          <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden pr-0.5">
+            <div className="grid w-full min-w-0 grid-cols-2 gap-2 rounded-lg border bg-secondary/40 p-1">
+              <button
+                type="button"
+                onClick={() => setKind("draft")}
+                className={cn("min-w-0 truncate rounded-md px-3 py-1.5 text-xs font-medium transition-colors", kind === "draft" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}
+              >
+                Rascunho rápido
+              </button>
+              <button
+                type="button"
+                onClick={() => setKind("issue")}
+                className={cn("min-w-0 truncate rounded-md px-3 py-1.5 text-xs font-medium transition-colors", kind === "issue" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}
+              >
+                Issue / PR existente
+              </button>
+            </div>
+
+            {kind === "issue" ? (
+              <div className="min-w-0 w-full space-y-3">
+                <div className="relative min-w-0 w-full">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    value={pickerQuery}
+                    onChange={(e) => setPickerQuery(e.target.value)}
+                    placeholder="Buscar issues ou PRs sincronizadas…"
+                    className="h-8 w-full min-w-0 pl-8 text-xs"
+                  />
+                </div>
+                <div className="max-h-48 w-full min-w-0 space-y-1.5 overflow-y-auto overflow-x-hidden rounded-lg border bg-background/50 p-2">
+                  {loadingCandidates ? (
+                    <p className="py-4 text-center text-[11px] text-muted-foreground">Carregando itens sincronizados…</p>
+                  ) : filteredCandidates.length === 0 ? (
+                    <p className="py-4 text-center text-[11px] text-muted-foreground">Nenhum item sincronizado disponível fora do quadro.</p>
+                  ) : (
+                    filteredCandidates.map((cand) => {
+                      const isSelected = selectedCandidate?.id === cand.id;
+                      return (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          title={cand.title}
+                          onClick={() => {
+                            setSelectedCandidate(isSelected ? null : cand);
+                            setNumber(isSelected ? "" : String(cand.number));
+                          }}
+                          className={cn(
+                            "flex w-full min-w-0 items-center gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors",
+                            isSelected ? "border-primary bg-primary/10 text-foreground" : "border-transparent hover:bg-secondary/60",
+                          )}
+                        >
+                          {cand.type === "PR" ? <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-primary" /> : <Tag className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+                          <span className="min-w-0 flex-1 truncate font-medium" title={cand.title}>{cand.title}</span>
+                          {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+                <div className="min-w-0 w-full space-y-1.5">
+                  <Label htmlFor="board-issue-num" className="text-[11px] text-muted-foreground">Ou informe o número diretamente</Label>
+                  <Input
+                    id="board-issue-num"
+                    type="number"
+                    min={1}
+                    value={number}
+                    onChange={(e) => {
+                      setNumber(e.target.value);
+                      setSelectedCandidate(null);
+                    }}
+                    placeholder="Ex.: 42"
+                    className="h-8 w-full min-w-0 text-xs"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="min-w-0 w-full space-y-4">
+                <div className="min-w-0 w-full space-y-2">
+                  <Label htmlFor="board-draft-title">Título</Label>
+                  <Input id="board-draft-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="Ex.: Revisar documentação de deploy" required className="w-full min-w-0" />
+                </div>
+                <div className="min-w-0 w-full space-y-2">
+                  <Label htmlFor="board-draft-body">Descrição (opcional)</Label>
+                  <Textarea id="board-draft-body" value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} rows={3} placeholder="Notas curtas exibidas em texto puro." className="w-full min-w-0" />
+                </div>
+              </div>
+            )}
+
+            {columns.length > 0 && statusFieldId && (
+              <div className="min-w-0 w-full space-y-2">
+                <Label htmlFor="board-item-col">Coluna inicial</Label>
+                <Select value={optionId} onValueChange={setOptionId}>
+                  <SelectTrigger id="board-item-col" className="w-full min-w-0 bg-background text-xs">
+                    <SelectValue placeholder="Selecione uma coluna" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={NO_COLUMN_VALUE}>Sem coluna definida</SelectItem>
+                    {columns.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
           </div>
 
-          {kind === "issue" ? (
-            <div className="space-y-3">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                <Input
-                  value={pickerQuery}
-                  onChange={(e) => setPickerQuery(e.target.value)}
-                  placeholder="Buscar issues ou PRs sincronizadas…"
-                  className="h-8 pl-8 text-xs"
-                />
-              </div>
-              <div className="max-h-44 space-y-1.5 overflow-y-auto rounded-lg border bg-background/50 p-2">
-                {loadingCandidates ? (
-                  <p className="py-4 text-center text-[11px] text-muted-foreground">Carregando itens sincronizados…</p>
-                ) : filteredCandidates.length === 0 ? (
-                  <p className="py-4 text-center text-[11px] text-muted-foreground">Nenhum item sincronizado disponível fora do quadro.</p>
-                ) : (
-                  filteredCandidates.map((cand) => {
-                    const isSelected = selectedCandidate?.id === cand.id;
-                    return (
-                      <button
-                        key={cand.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedCandidate(isSelected ? null : cand);
-                          setNumber(isSelected ? "" : String(cand.number));
-                        }}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors",
-                          isSelected ? "border-primary bg-primary/10 text-foreground" : "border-transparent hover:bg-secondary/60",
-                        )}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          {cand.type === "PR" ? <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-primary" /> : <Tag className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
-                          <span className="truncate font-medium">{cand.title}</span>
-                        </div>
-                        {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="board-issue-num" className="text-[11px] text-muted-foreground">Ou informe o número diretamente</Label>
-                <Input
-                  id="board-issue-num"
-                  type="number"
-                  min={1}
-                  value={number}
-                  onChange={(e) => {
-                    setNumber(e.target.value);
-                    setSelectedCandidate(null);
-                  }}
-                  placeholder="Ex.: 42"
-                  className="h-8 text-xs"
-                />
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="space-y-2">
-                <Label htmlFor="board-draft-title">Título</Label>
-                <Input id="board-draft-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="Ex.: Revisar documentação de deploy" required />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="board-draft-body">Descrição (opcional)</Label>
-                <Textarea id="board-draft-body" value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} rows={3} placeholder="Notas curtas exibidas em texto puro." />
-              </div>
-            </>
-          )}
-
-          {columns.length > 0 && statusFieldId && (
-            <div className="space-y-2">
-              <Label htmlFor="board-item-col">Coluna inicial</Label>
-              <Select value={optionId} onValueChange={setOptionId}>
-                <SelectTrigger id="board-item-col" className="w-full bg-background text-xs">
-                  <SelectValue placeholder="Selecione uma coluna" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NO_COLUMN_VALUE}>Sem coluna definida</SelectItem>
-                  {columns.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-
-          <DialogFooter>
+          <DialogFooter className="shrink-0 gap-2 sm:gap-0">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
             <Button type="submit" disabled={submitting}>
               {submitting ? "Adicionando…" : "Adicionar"}

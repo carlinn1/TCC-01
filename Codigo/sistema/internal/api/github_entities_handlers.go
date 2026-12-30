@@ -323,8 +323,8 @@ func (s *Server) handleUpdateTaskEstimate(w http.ResponseWriter, r *http.Request
 	projectID := r.PathValue("projectID")
 	taskID := r.PathValue("taskID")
 	claims, _ := auth.ClaimsFromContext(r.Context())
-	if role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err != nil || role != auth.RoleManager {
-		writeErr(w, http.StatusForbidden, "only project MANAGER can estimate tasks")
+	if role, err := s.users.GetMemberRole(r.Context(), projectID, claims.Sub); err != nil || (role != auth.RoleManager && role != auth.RoleDeveloper) {
+		writeErr(w, http.StatusForbidden, "only project MANAGER or DEVELOPER can estimate tasks")
 		return
 	}
 	var req updateEstimateReq

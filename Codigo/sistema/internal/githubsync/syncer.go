@@ -246,6 +246,11 @@ func (c *Client) doGet(req *http.Request) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, MaxGitHubBodyBytes))
 }
 
+// TaskUUIDForIssue returns the deterministic RFC 4122 UUID v5 used for synced GitHub issues.
+func TaskUUIDForIssue(projectID string, issueNum int) string {
+	return deterministicTaskUUID(projectID, issueNum)
+}
+
 func deterministicTaskUUID(projectID string, issueNum int) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:gh-issue:%d", projectID, issueNum)))
 	sum[6] = (sum[6] & 0x0f) | 0x50 // version 5

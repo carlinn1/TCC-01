@@ -220,6 +220,95 @@ describe("BoardsPage (GitHub Projects v2)", () => {
     });
   });
 
+  it("opens card detail modal to calibrate PERT inline, edit title-only without wiping body, and convert DraftIssue", async () => {
+    mockRole = "DEVELOPER";
+    mockApiRequest
+      .mockResolvedValueOnce(sampleResponse)
+      .mockResolvedValueOnce({ title: "Implementar Kanban v2" })
+      .mockResolvedValueOnce(sampleResponse)
+      .mockResolvedValueOnce({ t_o: 2, t_m: 3, t_p: 5 })
+      .mockResolvedValueOnce(sampleResponse)
+      .mockResolvedValueOnce({
+        converted: true,
+        issue_number: 55,
+        item: { id: "PVTI_2", type: "ISSUE", content_type: "Issue", content_number: 55, title: "Rascunho malicioso", status_option_id: "opt_todo", has_task: true, task_id: "t55", needs_estimate: true },
+      })
+      .mockResolvedValueOnce(sampleResponse);
+    render(<Page />);
+
+    const cardBtn = await screen.findByRole("button", { name: /Abrir cartão Implementar Kanban/i });
+    fireEvent.click(cardBtn);
+    fireEvent.change(screen.getByLabelText("Título"), { target: { value: "Implementar Kanban v2" } });
+    fireEvent.click(screen.getByRole("button", { name: /Salvar alterações/i }));
+    await waitFor(() => {
+      expect(mockApiRequest).toHaveBeenCalledWith(
+        "/api/v1/projects/p1/github/boards/PVT_1/items/PVTI_1",
+        expect.objectContaining({ method: "PATCH", body: JSON.stringify({ title: "Implementar Kanban v2" }) }),
+      );
+    });
+    expect(screen.getByText(/Métricas & Calibração PERT/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Otimista (t_o)"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Provável (t_m)"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("Pessimista (t_p)"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: /Salvar PERT/i }));
+    await waitFor(() => {
+      expect(mockApiRequest).toHaveBeenCalledWith(
+        "/api/v1/projects/p1/tasks/t10/estimate",
+        expect.objectContaining({ method: "PATCH", body: JSON.stringify({ t_o: 2, t_m: 3, t_p: 5 }) }),
+      );
+    });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+
+    const draftBtn = await screen.findByRole("button", { name: /Abrir cartão Rascunho malicioso/i });
+    fireEvent.click(draftBtn);
+    expect(screen.getByText(/Rascunhos ainda não entram no cálculo de prazo/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Converter em Issue do repositório/i }));
+    await waitFor(() => {
+      expect(mockApiRequest).toHaveBeenCalledWith(
+        "/api/v1/projects/p1/github/boards/PVT_1/items/PVTI_2/convert",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+  });
+
+  it("shows board settings button only for MANAGER and opens General/Columns tabs", async () => {
+    mockRole = "DEVELOPER";
+    mockApiRequest.mockResolvedValueOnce(sampleResponse);
+    const { unmount } = render(<Page />);
+    await screen.findByText("Implementar Kanban");
+    expect(screen.queryByRole("button", { name: "Configurar quadro" })).not.toBeInTheDocument();
+    unmount();
+
+    mockRole = "MANAGER";
+    const boardWithColDesc = {
+      ...sampleResponse,
+      boards: sampleResponse.boards.map((b) => ({
+        ...b,
+        columns: b.columns.map((c, idx) => (idx === 0 ? { ...c, description: "Backlog inicial" } : c)),
+      })),
+    };
+    mockApiRequest
+      .mockResolvedValueOnce(boardWithColDesc)
+      .mockResolvedValueOnce({ columns: boardWithColDesc.boards[0]!.columns, restored_items: 2, restore_errors: 0 })
+      .mockResolvedValueOnce(boardWithColDesc);
+    render(<Page />);
+    const cfgBtn = await screen.findByRole("button", { name: "Configurar quadro" });
+    fireEvent.click(cfgBtn);
+    expect(screen.getByText("Geral")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Colunas (Status)" }));
+    expect(screen.getByRole("button", { name: /Nova coluna/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Salvar colunas/i }));
+    await waitFor(() => {
+      expect(mockApiRequest).toHaveBeenCalledWith(
+        "/api/v1/projects/p1/github/boards/PVT_1/columns",
+        expect.objectContaining({
+          method: "PATCH",
+          body: expect.stringContaining(`"description":"Backlog inicial"`),
+        }),
+      );
+    });
+  });
+
   it("validates oauth return_to path strictly", () => {
     expect(extractBoardsReturnToPath("/projects/abc-123/boards")).toBe("abc-123");
     expect(extractBoardsReturnToPath("//evil.com/projects/p1/boards")).toBeNull();

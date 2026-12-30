@@ -164,11 +164,12 @@ type RepoProjectsResult struct {
 
 // AvailableBoard describes an owner/viewer project eligible to link.
 type AvailableBoard struct {
-	ID     string `json:"id"`
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	URL    string `json:"url"`
-	Closed bool   `json:"closed"`
+	ID               string `json:"id"`
+	Number           int    `json:"number"`
+	Title            string `json:"title"`
+	ShortDescription string `json:"short_description,omitempty"`
+	URL              string `json:"url"`
+	Closed           bool   `json:"closed"`
 }
 
 // CreateProjectParams groups inputs for creating and linking a project board.
@@ -329,7 +330,7 @@ func classifyGraphQLErrors(errs []gqlError, scopes []string, hasScopes bool) err
 }
 
 const (
-	queryRepoProjects       = `query RepoProjects($owner:String!,$name:String!,$firstProjects:Int=10,$firstItems:Int=100){repository(owner:$owner,name:$name){id nameWithOwner owner{__typename id login} projectsV2(first:$firstProjects){pageInfo{hasNextPage} nodes{id number title url closed shortDescription fields(first:20){nodes{...on ProjectV2SingleSelectField{id name options{id name color description}}}} items(first:$firstItems){pageInfo{hasNextPage} nodes{id type updatedAt statusValue:fieldValueByName(name:"Status"){...on ProjectV2ItemFieldSingleSelectValue{field{...on ProjectV2SingleSelectField{id name}} optionId name}} fieldValues(first:10){nodes{...on ProjectV2ItemFieldSingleSelectValue{field{...on ProjectV2SingleSelectField{id name}} optionId name}}} content{__typename ...on Issue{id number title state url labels(first:10){nodes{name}} assignees(first:5){nodes{login}}} ...on PullRequest{id number title state url isDraft merged} ...on DraftIssue{id title body}}}}}}} rateLimit{cost remaining resetAt}}`
+	queryRepoProjects       = `query RepoProjects($owner:String!,$name:String!,$firstProjects:Int=10,$firstItems:Int=100){repository(owner:$owner,name:$name){id nameWithOwner owner{__typename id login} projectsV2(first:$firstProjects){pageInfo{hasNextPage} nodes{id number title url closed shortDescription fields(first:20){nodes{...on ProjectV2SingleSelectField{id name options{id name color description}}}} items(first:$firstItems){pageInfo{hasNextPage} nodes{id type updatedAt statusValue:fieldValueByName(name:"Status"){...on ProjectV2ItemFieldSingleSelectValue{field{...on ProjectV2SingleSelectField{id name}} optionId name}} fieldValues(first:10){nodes{...on ProjectV2ItemFieldSingleSelectValue{field{...on ProjectV2SingleSelectField{id name}} optionId name}}} content{__typename ...on Issue{id number title body state url labels(first:10){nodes{name}} assignees(first:5){nodes{login}}} ...on PullRequest{id number title state url isDraft merged} ...on DraftIssue{id title body}}}}}}} rateLimit{cost remaining resetAt}}`
 	queryOrgProjects        = `query OrgProjects($login:String!){organization(login:$login){projectsV2(first:20){nodes{id number title url closed}}}}`
 	queryViewerProjects     = `query ViewerProjects{viewer{projectsV2(first:20){nodes{id number title url closed}}}}`
 	queryResolveContentNode = `query ResolveContentNode($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){__typename ...on Issue{id} ...on PullRequest{id}}}}`

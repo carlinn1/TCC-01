@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { AlertTriangle, ExternalLink, Eye, FileText, GitPullRequest, GripVertical, Kanban, Link2, Plus, RefreshCw, Search, ShieldAlert, Tag } from "lucide-react";
+import { AlertTriangle, ExternalLink, Eye, FileText, GitPullRequest, GripVertical, Kanban, Link2, Plus, RefreshCw, Search, Settings, ShieldAlert, Tag } from "lucide-react";
 import { toast } from "sonner";
 import { ActivityDetailDialog, type ActivityDetailTarget } from "@/components/activity-detail-dialog";
+import { BoardCardDialog } from "@/components/board-card-dialog";
+import { BoardSettingsDialog } from "@/components/board-settings-dialog";
 import {
   AddBoardItemDialog,
   CreateBoardDialog,
@@ -55,8 +57,9 @@ export interface BoardDTO {
   title: string;
   url: string;
   closed: boolean;
-  status_field_id?: string;
-  status_field_name?: string;
+  short_description?: string | undefined;
+  status_field_id?: string | undefined;
+  status_field_name?: string | undefined;
   columns: BoardStatusOption[];
   items: BoardItemDTO[];
   has_next_items: boolean;
@@ -159,6 +162,8 @@ function BoardsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [addDefaultColumnId, setAddDefaultColumnId] = useState<string | undefined>(undefined);
   const [activeTarget, setActiveTarget] = useState<ActivityDetailTarget | null>(null);
 
@@ -295,6 +300,65 @@ function BoardsPage() {
   const openAddDialogForColumn = (colId?: string) => {
     setAddDefaultColumnId(colId);
     setAddOpen(true);
+  };
+
+  const handleCardPatched = (updated: BoardItemDTO) => {
+    if (!activeBoard) return;
+    setData((cur) => {
+      if (!cur) return cur;
+      return { ...cur, boards: cur.boards.map((b) => (b.id !== activeBoard.id ? b : { ...b, items: b.items.map((it) => (it.id === updated.id ? updated : it)) })) };
+    });
+    void loadBoards({ forceRefresh: true, expectItemId: updated.id, preferBoardId: activeBoard.id, silent: true });
+  };
+
+  const handleCardRemoved = (itemId: string) => {
+    if (!activeBoard) return;
+    setData((cur) => {
+      if (!cur) return cur;
+      return { ...cur, boards: cur.boards.map((b) => (b.id !== activeBoard.id ? b : { ...b, items: b.items.filter((it) => it.id !== itemId) })) };
+    });
+    setSelectedCardId((prev) => (prev === itemId ? null : prev));
+    void loadBoards({ forceRefresh: true, preferBoardId: activeBoard.id, silent: true });
+  };
+
+  const handleBoardMetaUpdated = (patch: { id: string; title: string; short_description?: string; closed?: boolean }) => {
+    setData((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        boards: cur.boards.map((b) => (b.id !== patch.id ? b : { ...b, title: patch.title, short_description: patch.short_description ?? b.short_description, closed: patch.closed ?? b.closed })),
+      };
+    });
+    void loadBoards({ forceRefresh: true, preferBoardId: patch.id, silent: true });
+  };
+
+  const handleBoardUnlinked = (boardId: string) => {
+    setData((cur) => (!cur ? cur : { ...cur, boards: cur.boards.filter((b) => b.id !== boardId) }));
+    setSelectedBoardId("");
+    void loadBoards({ forceRefresh: true, silent: true });
+  };
+
+  const handleColumnsUpdated = (boardId: string, columns: BoardStatusOption[], remapOldToNewName: Record<string, string>) => {
+    const newIdByLower = new Map<string, { id: string; name: string }>();
+    for (const c of columns) {
+      newIdByLower.set(c.name.trim().toLowerCase(), { id: c.id, name: c.name });
+    }
+    setData((cur) => {
+      if (!cur) return cur;
+      return {
+        ...cur,
+        boards: cur.boards.map((b) => {
+          if (b.id !== boardId) return b;
+          const items = b.items.map((it) => {
+            const targetName = it.status_option_id ? remapOldToNewName[it.status_option_id] : undefined;
+            const mapped = targetName ? newIdByLower.get(targetName.toLowerCase()) : undefined;
+            return mapped ? { ...it, status_option_id: mapped.id, status_name: mapped.name } : it;
+          });
+          return { ...b, columns, items };
+        }),
+      };
+    });
+    void loadBoards({ forceRefresh: true, preferBoardId: boardId, silent: true });
   };
 
   const handleReconnect = () => {
@@ -456,6 +520,11 @@ function BoardsPage() {
                   ))}
                 </SelectContent>
               </Select>
+              {isManager && (
+                <Button type="button" variant="outline" size="icon" className="h-8 w-8" aria-label="Configurar quadro" title="Configurar quadro" onClick={() => setSettingsOpen(true)}>
+                  <Settings className="h-3.5 w-3.5" />
+                </Button>
+              )}
               {boardExternalUrl && (
                 <a href={boardExternalUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
                   Abrir no GitHub <ExternalLink className="h-3 w-3" />
@@ -613,11 +682,17 @@ function BoardsPage() {
                               </div>
                             </div>
 
-                            <h3 className="mt-2 text-[13px] font-medium leading-snug text-foreground">{item.title || "Sem título"}</h3>
-
-                            {item.content_type === "DraftIssue" && item.body && (
-                              <p className="mt-1.5 line-clamp-2 whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">{item.body}</p>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCardId(item.id)}
+                              className="mt-2 block w-full text-left focus:outline-hidden"
+                              aria-label={`Abrir cartão ${item.title}`}
+                            >
+                              <h3 className="text-[13px] font-medium leading-snug text-foreground group-hover:text-primary">{item.title || "Sem título"}</h3>
+                              {item.content_type === "DraftIssue" && item.body && (
+                                <p className="mt-1.5 line-clamp-2 whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">{item.body}</p>
+                              )}
+                            </button>
 
                             {hasCardMetrics && (
                               <div className="mt-2.5 flex flex-wrap gap-1 font-mono text-[9px]">
@@ -709,6 +784,41 @@ function BoardsPage() {
           defaultOptionId={addDefaultColumnId}
           existingNumbers={existingBoardNumbers}
           onSuccess={handleItemAdded}
+          onScopeError={handleScopeError}
+        />
+      )}
+      <BoardCardDialog
+        open={Boolean(selectedCardId)}
+        onOpenChange={(o) => {
+          if (!o) setSelectedCardId(null);
+        }}
+        projectId={projectId}
+        boardId={activeBoard?.id ?? ""}
+        item={activeBoard?.items.find((it) => it.id === selectedCardId) ?? null}
+        columns={activeBoard?.columns ?? []}
+        statusFieldId={activeBoard?.status_field_id}
+        canWrite={canWrite}
+        totalFloat={projectTasks.find((t) => t.id === activeBoard?.items.find((it) => it.id === selectedCardId)?.task_id)?.totalFloat}
+        criticalityIndex={hasValidScenario ? projectTasks.find((t) => t.id === activeBoard?.items.find((it) => it.id === selectedCardId)?.task_id)?.criticalityIndex : undefined}
+        onMoveColumn={(it, opt) => void handleMoveItem(it, opt)}
+        onItemPatched={handleCardPatched}
+        onItemRemoved={handleCardRemoved}
+        onOpenActivityDetail={(it) => {
+          if (it.content_number) {
+            setActiveTarget({ type: it.content_type === "PullRequest" ? "PR" : "ISSUE", ref: String(it.content_number), title: it.title });
+          }
+        }}
+        onScopeError={handleScopeError}
+      />
+      {isManager && (
+        <BoardSettingsDialog
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          projectId={projectId}
+          board={activeBoard}
+          onBoardUpdated={handleBoardMetaUpdated}
+          onBoardUnlinked={handleBoardUnlinked}
+          onColumnsUpdated={handleColumnsUpdated}
           onScopeError={handleScopeError}
         />
       )}
