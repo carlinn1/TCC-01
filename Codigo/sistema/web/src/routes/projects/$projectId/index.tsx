@@ -24,6 +24,7 @@ import {
   TaskStatusBadge,
   showError,
 } from "@/components/common";
+import { CiFailureAlerts } from "@/components/ci-failure-alerts";
 import { DistributionChart } from "@/components/distribution-chart";
 import { SimulationHistory } from "@/components/simulation-history";
 import { NewDependencyDialog, NewTaskDialog } from "@/components/project-dialogs";
@@ -276,6 +277,7 @@ function DashboardPage() {
           </Button>
         </div>
       )}
+      <CiFailureAlerts alerts={project.ciAlerts ?? []} />
       {!scenario ? (
         <EmptyState
           icon={<CircleGauge className="h-5 w-5" />}

@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/carlinn1/tcc-sistema/internal/audit"
 	"github.com/carlinn1/tcc-sistema/internal/auth"
@@ -51,14 +54,52 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, nonNilSlice(logs))
 }
 
+var allowedEventTypes = map[string]bool{
+	"CI_FAILURE":          true,
+	"CI_SUCCESS":          true,
+	"ISSUE_UPDATED":       true,
+	"PR_READY_FOR_REVIEW": true,
+	"PR_REVIEW_SUBMITTED": true,
+	"PUSH":                true,
+	"MEMBER_UPDATED":      true,
+	"github.sync":         true,
+}
+
+func parseEventFilterParams(r *http.Request) (string, int, string) {
+	evType := strings.TrimSpace(r.URL.Query().Get("event_type"))
+	if evType != "" && !allowedEventTypes[evType] {
+		return "", 0, "invalid event_type filter"
+	}
+	limit := 20
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		n, err := strconv.Atoi(rawLim)
+		if err != nil {
+			return "", 0, "invalid limit parameter"
+		}
+		if n < 1 {
+			limit = 1
+		} else if n > 50 {
+			limit = 50
+		} else {
+			limit = n
+		}
+	}
+	return evType, limit, ""
+}
+
 func (s *Server) handleListProjectEvents(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	if !s.isProjectMember(r, projectID) {
 		writeErr(w, http.StatusForbidden, "not a member of this project")
 		return
 	}
+	evType, limit, errMsg := parseEventFilterParams(r)
+	if errMsg != "" {
+		writeErr(w, http.StatusBadRequest, errMsg)
+		return
+	}
 	if s.pg != nil {
-		events, err := s.pg.ListProjectEvents(r.Context(), projectID)
+		events, err := s.listProjectEventsPG(r.Context(), storage.ProjectEventQuery{ProjectID: projectID, EventType: evType, Limit: limit})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "failed to load project events")
 			return
@@ -66,7 +107,38 @@ func (s *Server) handleListProjectEvents(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, events)
 		return
 	}
-	writeJSON(w, http.StatusOK, []storage.ProjectEventRecord{})
+	writeJSON(w, http.StatusOK, s.listProjectEventsMemory(projectID, evType, limit))
+}
+
+func (s *Server) listProjectEventsPG(ctx context.Context, q storage.ProjectEventQuery) ([]storage.ProjectEventRecord, error) {
+	if fr, ok := s.pg.(projectEventFilterReader); ok {
+		return fr.ListProjectEventsByType(ctx, q)
+	}
+	all, err := s.pg.ListProjectEvents(ctx, q.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	return filterAndClampEvents(all, q.EventType, q.Limit), nil
+}
+
+func (s *Server) listProjectEventsMemory(projectID, evType string, limit int) []storage.ProjectEventRecord {
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	return filterAndClampEvents(s.store.projectEvents[projectID], evType, limit)
+}
+
+func filterAndClampEvents(in []storage.ProjectEventRecord, evType string, limit int) []storage.ProjectEventRecord {
+	out := make([]storage.ProjectEventRecord, 0, min(len(in), limit))
+	for _, ev := range in {
+		if evType != "" && ev.EventType != evType {
+			continue
+		}
+		out = append(out, ev)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
 }
 
 func (s *Server) handleListAuditAnchors(w http.ResponseWriter, r *http.Request) {

@@ -82,8 +82,19 @@ export interface Project {
   syncStatus: "SYNCED" | "SYNCING" | "ERROR";
   scenario: Scenario | null;
   simulationHistory?: SimulationHistoryItem[] | undefined;
+  ciAlerts?: CiFailureAlert[] | undefined;
   userRole?: Role | undefined;
   iconDataUrl?: string | undefined;
+}
+
+export interface CiFailureAlert {
+  id: string;
+  taskId?: string | undefined;
+  workflowName: string;
+  conclusion: string;
+  prNumber?: number | undefined;
+  htmlUrl?: string | undefined;
+  observedAt: string;
 }
 
 export interface ActiveRisk {
@@ -163,10 +174,24 @@ export interface DraftRisk {
   source: string;
 }
 
+export type ProjectEventType =
+  | "PR_READY_FOR_REVIEW"
+  | "PR_MERGED"
+  | "PR_ABANDONED"
+  | "ISSUE_CANCELLED"
+  | "ISSUE_UPDATED"
+  | "PR_REVIEW_SUBMITTED"
+  | "PUSH"
+  | "MEMBER_UPDATED"
+  | "CI_FAILURE"
+  | "CI_SUCCESS"
+  | "github.sync";
+
 export interface ProjectEvent {
   id: string;
   projectId: string;
-  type: "PR_READY_FOR_REVIEW" | "PR_MERGED" | "PR_ABANDONED" | "ISSUE_CANCELLED" | "CI_FAILURE";
+  taskId?: string | undefined;
+  type: ProjectEventType;
   deliveryId: string;
   observedAt: string;
   payloadMeta: Record<string, string | number | boolean>;

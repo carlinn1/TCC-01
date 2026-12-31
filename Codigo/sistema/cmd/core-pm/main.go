@@ -83,7 +83,8 @@ func main() {
 	apiSrv := api.NewServerWithUsers(api.NewStore(), userStore, verifier)
 	autoSyncCtx, stopAutoSync := context.WithCancel(context.Background())
 	apiSrv.StartAutoSync(autoSyncCtx)
-	defer func() { stopAutoSync(); apiSrv.StopAutoSync() }()
+	apiSrv.StartWebhookDebouncer(autoSyncCtx)
+	defer func() { stopAutoSync(); apiSrv.StopAutoSync(); apiSrv.StopWebhookDebouncer() }()
 
 	srv := &http.Server{Addr: "0.0.0.0:" + port, Handler: buildCorePMHandler(apiSrv, allowedOrigin), ReadHeaderTimeout: 10 * time.Second}
 	serveWithGracefulShutdown(srv, "core-pm")

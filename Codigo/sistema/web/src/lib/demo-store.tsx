@@ -20,10 +20,12 @@ import {
 } from "@/lib/simulation-api";
 import { approvalBlockReason, can, isDraftExpired, validatePert, wouldCreateCycle, type Permission } from "@/lib/governance";
 import type {
+  CiFailureAlert,
   DemoState,
   NewProjectInput,
   NewTaskInput,
   Project,
+  ProjectEventType,
   Role,
   Scenario,
   Session,
@@ -64,8 +66,9 @@ interface ApiDependency {
 interface ApiProjectEvent {
   id: string;
   project_id: string;
+  task_id?: string | null | undefined;
   delivery_id: string;
-  event_type: "PR_READY_FOR_REVIEW" | "PR_MERGED" | "PR_ABANDONED" | "ISSUE_CANCELLED" | "CI_FAILURE";
+  event_type: ProjectEventType;
   payload_meta: string;
   observed_at: string;
 }
@@ -111,16 +114,34 @@ function parseDemoStateSafe(raw: string): DemoState | null {
   }
 }
 
-function parseEventMetaSafe(raw: string): Record<string, string | number> {
+function parseEventMetaSafe(raw: string): Record<string, string | number | boolean> {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, string | number>;
+      return parsed as Record<string, string | number | boolean>;
     }
     return { raw };
   } catch {
     return { raw };
   }
+}
+
+function mapEventsToCIAlerts(events: ApiProjectEvent[]): CiFailureAlert[] {
+  return events
+    .filter((e) => e.event_type === "CI_FAILURE")
+    .map((e) => {
+      const meta = parseEventMetaSafe(e.payload_meta);
+      const prRaw = meta["pr_number"];
+      return {
+        id: e.id,
+        taskId: e.task_id ?? undefined,
+        workflowName: typeof meta["workflow_name"] === "string" ? meta["workflow_name"] : "Workflow de CI",
+        conclusion: typeof meta["conclusion"] === "string" ? meta["conclusion"] : "failure",
+        prNumber: typeof prRaw === "number" && prRaw > 0 ? prRaw : undefined,
+        htmlUrl: typeof meta["html_url"] === "string" ? meta["html_url"] : undefined,
+        observedAt: e.observed_at,
+      };
+    });
 }
 
 function removeProjectFromState(current: DemoState, projectId: string): DemoState {
@@ -456,13 +477,14 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     },
     loadProjectDetails: async (projectId) => {
       if (isMockMode || !session?.token || !projectId) return;
-      const [tasksRes, depsRes, propsRes, draftsRes, logsRes, eventsRes, historyRes] = await Promise.all([
+      const [tasksRes, depsRes, propsRes, draftsRes, logsRes, eventsRes, ciEventsRes, historyRes] = await Promise.all([
         apiRequest<{ items?: ApiTask[] } | ApiTask[]>(`/api/v1/projects/${projectId}/tasks?limit=100&offset=0`).catch(() => []),
         apiRequest<ApiDependency[]>(`/api/v1/projects/${projectId}/dependencies`).catch(() => []),
         apiRequest<ApiProposal[]>(`/api/v1/projects/${projectId}/proposals`).catch(() => []),
         apiRequest<ApiDraftRisk[]>(`/api/v1/projects/${projectId}/draft-risks`).catch(() => []),
         apiRequest<ApiAuditLog[]>(`/api/v1/projects/${projectId}/audit-logs`).catch(() => []),
         apiRequest<ApiProjectEvent[]>(`/api/v1/projects/${projectId}/events`).catch(() => []),
+        apiRequest<ApiProjectEvent[]>(`/api/v1/projects/${projectId}/events?event_type=CI_FAILURE&limit=20`).catch(() => []),
         apiRequest<ApiSimulationHistoryRow[]>(`/api/v1/projects/${projectId}/simulations/history`).catch(() => []),
       ]);
       const mappedHistory = mapApiHistoryToItems(Array.isArray(historyRes) ? historyRes : []);
@@ -504,18 +526,20 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       const mappedEvents = (Array.isArray(eventsRes) ? eventsRes : []).map((e) => ({
         id: e.id,
         projectId: e.project_id || projectId,
+        taskId: e.task_id ?? undefined,
         deliveryId: e.delivery_id,
         type: e.event_type,
         observedAt: e.observed_at,
         payloadMeta: parseEventMetaSafe(e.payload_meta),
       }));
+      const mappedCIAlerts = mapEventsToCIAlerts(Array.isArray(ciEventsRes) ? ciEventsRes : []);
       const latestHist = selectLatestHistoryItem(mappedHistory);
       setState((current) => ({
         ...current,
         projects: current.projects.map((p) => {
           if (p.id !== projectId) return p;
           const hydratedScenario = latestHist && !p.scenario ? historyItemToScenario(latestHist, p.stateVersion) : p.scenario;
-          return { ...p, scenario: hydratedScenario, simulationHistory: mappedHistory };
+          return { ...p, scenario: hydratedScenario, simulationHistory: mappedHistory, ciAlerts: mappedCIAlerts };
         }),
         tasks: [...current.tasks.filter((t) => t.projectId !== projectId), ...mappedTasks],
         dependencies: [...current.dependencies.filter((d) => d.projectId !== projectId), ...mappedDeps],

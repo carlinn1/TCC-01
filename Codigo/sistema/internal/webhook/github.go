@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -44,16 +45,89 @@ type Config struct {
 	OnRecalc       func(projectID string)
 }
 
+// Debouncer collapses bursts of events per projectID and guarantees leak-free shutdown (GF-06, GF-15).
+type Debouncer struct {
+	window   time.Duration
+	onFire   func(ctx context.Context, projectID string)
+	rootCtx  context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	timers   map[string]*time.Timer
+	wg       sync.WaitGroup
+	closed   bool
+}
+
+// NewDebouncer creates a reusable per-project debouncer bound to a cancellable root context.
+func NewDebouncer(parent context.Context, window time.Duration, onFire func(ctx context.Context, projectID string)) *Debouncer {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if window <= 0 {
+		window = DefaultDebounceWindow
+	}
+	rootCtx, cancel := context.WithCancel(parent)
+	return &Debouncer{
+		window:  window,
+		onFire:  onFire,
+		rootCtx: rootCtx,
+		cancel:  cancel,
+		timers:  make(map[string]*time.Timer),
+	}
+}
+
+// Schedule resets the debounce window for projectID unless the debouncer is already closed.
+func (d *Debouncer) Schedule(projectID string) {
+	if d == nil || d.onFire == nil || projectID == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	if existing, ok := d.timers[projectID]; ok {
+		existing.Stop()
+	}
+	d.timers[projectID] = time.AfterFunc(d.window, func() {
+		d.fire(projectID)
+	})
+}
+
+func (d *Debouncer) fire(projectID string) {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return
+	}
+	delete(d.timers, projectID)
+	d.wg.Add(1)
+	d.mu.Unlock()
+	defer d.wg.Done()
+	d.onFire(d.rootCtx, projectID)
+}
+
+// Stop stops pending timers, cancels rootCtx BEFORE waiting, and drains active callbacks (GF-15).
+func (d *Debouncer) Stop() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.closed = true
+	for k, timer := range d.timers {
+		timer.Stop()
+		delete(d.timers, k)
+	}
+	d.mu.Unlock()
+	d.cancel()
+	d.wg.Wait()
+}
+
 // Handler validates HMAC-SHA256, enforces delivery_id idempotency, and debounces recalculations.
 type Handler struct {
 	secret         []byte
 	debounceWindow time.Duration
 	sink           EventSink
-	onRecalc       func(projectID string)
-
-	mu     sync.Mutex
-	timers map[string]*time.Timer
-	closed bool
+	debouncer      *Debouncer
 }
 
 // NewHandler creates a fail-closed GitHub webhook handler (GF-02, GF-04).
@@ -68,24 +142,24 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if window <= 0 {
 		window = DefaultDebounceWindow
 	}
+	var db *Debouncer
+	if cfg.OnRecalc != nil {
+		fn := cfg.OnRecalc
+		db = NewDebouncer(context.Background(), window, func(_ context.Context, projectID string) {
+			fn(projectID)
+		})
+	}
 	return &Handler{
 		secret:         []byte(cfg.Secret),
 		debounceWindow: window,
 		sink:           cfg.Sink,
-		onRecalc:       cfg.OnRecalc,
-		timers:         make(map[string]*time.Timer),
+		debouncer:      db,
 	}, nil
 }
 
-// Close stops all pending debounce timers cleanly to prevent goroutine leaks (GF-04).
+// Close stops all pending debounce timers and drains in-flight callbacks cleanly (GF-04, GF-06).
 func (h *Handler) Close() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.closed = true
-	for k, timer := range h.timers {
-		timer.Stop()
-		delete(h.timers, k)
-	}
+	h.debouncer.Stop()
 }
 
 type githubPayload struct {
@@ -183,18 +257,5 @@ func (h *Handler) verifySignature(sigHeader string, body []byte) bool {
 }
 
 func (h *Handler) scheduleRecalc(projectID string) {
-	if h.onRecalc == nil || projectID == "" {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.closed {
-		return
-	}
-	if existing, ok := h.timers[projectID]; ok {
-		existing.Stop()
-	}
-	h.timers[projectID] = time.AfterFunc(h.debounceWindow, func() {
-		h.onRecalc(projectID)
-	})
+	h.debouncer.Schedule(projectID)
 }

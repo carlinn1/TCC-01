@@ -25,10 +25,18 @@ type AnchorRecord struct {
 type ProjectEventRecord struct {
 	ID          string    `json:"id"`
 	ProjectID   string    `json:"project_id"`
+	TaskID      *string   `json:"task_id,omitempty"`
 	DeliveryID  string    `json:"delivery_id"`
 	EventType   string    `json:"event_type"`
 	PayloadMeta string    `json:"payload_meta"`
 	ObservedAt  time.Time `json:"observed_at"`
+}
+
+// ProjectEventQuery groups filter and limit parameters for ListProjectEventsByType (GF-16).
+type ProjectEventQuery struct {
+	ProjectID string
+	EventType string
+	Limit     int
 }
 
 // AuditLogQuery groups pagination parameters for ListAuditLogs (R15).
@@ -52,16 +60,24 @@ INSERT INTO audit_logs (project_id, actor_id, action_type, payload_canonical)
 VALUES ($1, $2, $3, $4)`
 
 	sqlInsertProjectEvent = `
-INSERT INTO project_events (id, project_id, delivery_id, event_type, payload_meta, observed_at)
-VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+INSERT INTO project_events (id, project_id, task_id, delivery_id, event_type, payload_meta, observed_at)
+VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
 ON CONFLICT (delivery_id) DO NOTHING`
 
 	sqlListProjectEvents = `
-SELECT id, project_id, delivery_id, event_type, payload_meta::text, observed_at
+SELECT id, project_id, task_id, delivery_id, event_type, payload_meta::text, observed_at
   FROM project_events
  WHERE project_id = $1
  ORDER BY observed_at DESC
  LIMIT 50`
+
+	sqlListProjectEventsByType = `
+SELECT id, project_id, task_id, delivery_id, event_type, payload_meta::text, observed_at
+  FROM project_events
+ WHERE project_id = $1
+   AND ($2 = '' OR event_type = $2)
+ ORDER BY observed_at DESC
+ LIMIT $3`
 
 	sqlListAuditLogs = `
 SELECT project_id, seq, created_at, actor_id, action_type, payload_canonical, prev_hash, hash
@@ -126,9 +142,16 @@ func (r *PostgresRepository) InsertProjectEvent(ctx context.Context, ev ProjectE
 	return err
 }
 
-// InsertProjectEventIfNew inserts an event idempotently by delivery_id, returning inserted=false on conflict (GF-07).
+func nullableUUID(v *string) any {
+	if v == nil || *v == "" {
+		return nil
+	}
+	return *v
+}
+
+// InsertProjectEventIfNew inserts an event idempotently by delivery_id, returning inserted=false on conflict (GF-07, GF-14).
 func (r *PostgresRepository) InsertProjectEventIfNew(ctx context.Context, ev ProjectEventRecord) (bool, error) {
-	res, err := r.db.ExecContext(ctx, sqlInsertProjectEvent, ev.ID, ev.ProjectID, ev.DeliveryID, ev.EventType, ev.PayloadMeta, ev.ObservedAt)
+	res, err := r.db.ExecContext(ctx, sqlInsertProjectEvent, ev.ID, ev.ProjectID, nullableUUID(ev.TaskID), ev.DeliveryID, ev.EventType, ev.PayloadMeta, ev.ObservedAt)
 	if err != nil {
 		return false, err
 	}
@@ -149,11 +172,36 @@ func (r *PostgresRepository) ListProjectEvents(ctx context.Context, projectID st
 		return nil, err
 	}
 	defer rows.Close()
+	return scanProjectEvents(rows)
+}
+
+// ListProjectEventsByType returns recent sanitized events filtered optionally by event_type with clamped LIMIT (GF-16).
+func (r *PostgresRepository) ListProjectEventsByType(ctx context.Context, q ProjectEventQuery) ([]ProjectEventRecord, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 20
+	} else if limit > 50 {
+		limit = 50
+	}
+	rows, err := r.db.QueryContext(ctx, sqlListProjectEventsByType, q.ProjectID, q.EventType, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanProjectEvents(rows)
+}
+
+func scanProjectEvents(rows RowsScanner) ([]ProjectEventRecord, error) {
 	out := make([]ProjectEventRecord, 0)
 	for rows.Next() {
 		var ev ProjectEventRecord
-		if err := rows.Scan(&ev.ID, &ev.ProjectID, &ev.DeliveryID, &ev.EventType, &ev.PayloadMeta, &ev.ObservedAt); err != nil {
+		var taskID sql.NullString
+		if err := rows.Scan(&ev.ID, &ev.ProjectID, &taskID, &ev.DeliveryID, &ev.EventType, &ev.PayloadMeta, &ev.ObservedAt); err != nil {
 			return nil, err
+		}
+		if taskID.Valid && taskID.String != "" {
+			id := taskID.String
+			ev.TaskID = &id
 		}
 		out = append(out, ev)
 	}

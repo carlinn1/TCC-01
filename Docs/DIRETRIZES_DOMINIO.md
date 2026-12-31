@@ -72,3 +72,10 @@ Na sincronização REST (`/repos/{owner}/{repo}/issues`), o `githubsync` complem
 - **`P(F ≤ meta)` (`prob_target`):** frequência simulada em `[0, 1]` de iterações com término `F^(k) <= target_days + 1e-9` (exibida em `%` na UI).
 - **Correlação (`correlation_rho`):** `ρ ∈ [0, 0.99]` aplica cópula gaussiana equicorrelacionada (`O(M)`) mantendo marginais PERT-Beta exatas via inversão híbrida Newton-Bisseção; `CompareCRN` herda obrigatoriamente `seed`, `iterations`, `target_days` e `correlation_rho` do baseline.
 - **Cenário `is_stale` e anti-*poison pill*:** se `state_version` avançar durante o cálculo no `sim-worker`, o cenário é salvo com `is_stale = TRUE` e `alerts = []`. Jobs travados sem *heartbeat* (`COALESCE(heartbeat_at, started_at) > 5 min`) voltam para `QUEUED` até `MAX_ATTEMPTS = 3`; acima disso são marcados `FAILED`.
+
+---
+
+## 7. Invariantes de Webhooks e `CI_FAILURE` (Issue `#7`)
+- **`CI_FAILURE` sem tarefa vinculada** permanece em nível de projeto (`task_id = NULL`), nunca cria tarefa *stub* com PERT fictício e nunca aciona `draft_risk` (a coluna `draft_risks.task_id` é `NOT NULL`).
+- **`CI_FAILURE` não altera `state_version` nem dispara re-simulação** (preserva alertas `RF12` vigentes e evita re-simulações bit-idênticas). O gatilho condicional ao `ai-agent` apenas sugere `draft_risk` em quarentena (peso zero), fixado ao `task_id` do PR em falha, nunca alterando linha de base automaticamente.
+- **Preservação de calibração e dono:** `ApplyGitEvent` muta apenas `status`, `progress_c` e `updated_at`, mantendo `t_o, t_m, t_p` e `needs_estimate` intactos. Remoções `member:removed` vindas do GitHub respeitam *Last-Manager* e preservam `is_repo_owner` até transferência explícita.

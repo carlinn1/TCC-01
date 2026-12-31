@@ -157,9 +157,10 @@ type ciRunPersistBatch struct {
 func (s *Server) persistCIRunRows(ctx context.Context, batch ciRunPersistBatch) (int, error) {
 	saved := 0
 	for _, run := range batch.runs {
+		cleanWF := sanitizePlainWorkflowName(run.WorkflowName)
 		if err := batch.ep.UpsertCIRun(ctx, storage.CIRunStorageRecord{
 			ID: newUUIDv4(), ProjectID: batch.projectID, RunID: run.RunID,
-			PRNumber: run.PRNumber, WorkflowName: run.WorkflowName,
+			PRNumber: run.PRNumber, WorkflowName: cleanWF,
 			Conclusion: run.Conclusion, Attempt: run.Attempt,
 			HTMLURL: run.HTMLURL, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt,
 		}); err != nil {

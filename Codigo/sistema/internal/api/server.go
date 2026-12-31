@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/carlinn1/tcc-sistema/internal/domain"
 	"github.com/carlinn1/tcc-sistema/internal/githubsync"
 	"github.com/carlinn1/tcc-sistema/internal/storage"
+	"github.com/carlinn1/tcc-sistema/internal/webhook"
 )
 
 const (
@@ -37,6 +39,7 @@ type Store struct {
 	proposals     map[string][]AIProposalRecord
 	draftRisks    map[string][]DraftRiskRecord
 	auditLogs     map[string][]audit.LogEntry
+	projectEvents map[string][]storage.ProjectEventRecord
 	notifications []ProjectNotification
 	pullRequests  map[string][]StoredPullRequest
 	commits       map[string][]StoredCommit
@@ -55,8 +58,9 @@ func NewStore() *Store {
 		github:       make(map[string]storedGitHubIntegration),
 		proposals:    make(map[string][]AIProposalRecord),
 		draftRisks:   make(map[string][]DraftRiskRecord),
-		auditLogs:    make(map[string][]audit.LogEntry),
-		pullRequests: make(map[string][]StoredPullRequest),
+		auditLogs:     make(map[string][]audit.LogEntry),
+		projectEvents: make(map[string][]storage.ProjectEventRecord),
+		pullRequests:  make(map[string][]StoredPullRequest),
 		commits:      make(map[string][]StoredCommit),
 		ciRuns:       make(map[string][]githubsync.CIRunRecord),
 		simHistory:   make(map[string][]SimulationHistoryEntry),
@@ -82,6 +86,8 @@ type Server struct {
 	syncNameMu        sync.Mutex
 	syncNameLast      map[string]time.Time
 	webhookDeliveries *webhookDeliveryTracker
+	webhookDebouncer  *webhook.Debouncer
+	ciAITrigger       *ciAITrigger
 	mux               *http.ServeMux
 }
 
@@ -102,8 +108,10 @@ func NewServerWithUsers(store *Store, users UserStore, verifier *auth.Verifier) 
 		aiLimiter: newAIRateLimiter(aiMaxCallsPerMinute),
 		oauth:     OAuthConfigFromEnv(), oauthNonces: newOAuthNonceTracker(),
 		syncNameLast: make(map[string]time.Time), webhookDeliveries: newWebhookDeliveryTracker(),
+		ciAITrigger: newCIAITrigger(os.Getenv("AI_AGENT_URL") != ""),
 		mux: http.NewServeMux(),
 	}
+	s.initWebhookDebouncer(context.Background(), webhook.DefaultDebounceWindow)
 	if wp, ok := users.(WorkspacePersister); ok {
 		s.pg = wp
 	}

@@ -1,4 +1,4 @@
-<!-- aegis-surface-hash: a2c72d7e1e4d35ec -->
+<!-- aegis-surface-hash: 2542b90b46cd6727 -->
 # Threat Model — Gêmeo Digital Governado (STRIDE × OWASP LLM 2025)
 
 > **Fonte de Verdade:** Seções 4.4 e 4.5 de [Docs/monografia/Main.tex](../../Docs/monografia/Main.tex).
@@ -86,3 +86,12 @@
 - **Contenção de CPU (`CWE-400`):** `iterations` limitado a `[100, 100000]`, `correlation_rho` finito em `[0, 0.99]`, `MaxCholeskyDim = 500` (rejeita matrizes não-PSD/assimétricas/excedentes), `allow_partial=true` síncrono limitado a `min(iterations, 2000)` e `SIM_CORRELATION_RHO` validado fail-closed no boot do `sim-worker`.
 - **Anti-TOCTOU, anti-*poison pill* e idempotência:** índice único parcial `idx_simulation_jobs_active_dedup` elimina corrida entre dois `POST`s simultâneos para o mesmo `(project_id, base_state_version)`; `ReclaimStaleRunningJobs` usa `COALESCE(heartbeat_at, started_at)` e limita tentativas em `MAX_ATTEMPTS = 3`; `CompleteJobTx` usa `ON CONFLICT (job_id, scenario_label) DO NOTHING` dentro da mesma transação ACID que atualiza `COMPLETED`.
 - **Anti-IDOR e anti-enumeração (`CWE-639`):** `GET /simulations/jobs/{jobID}` valida UUID (`400` antes de consultar PG, evitando `22P02`/`500`), exige papel no projeto (`403` para não-membro) e filtra `WHERE project_id = $1 AND id = $2` retornando `404` para `jobID` de outro projeto. `sim-worker` permanece restrito à `core-net` sob `gdg_app_login`.
+
+---
+
+## 11. Endurecimento de Webhooks GitHub, `CI_FAILURE` e Gatilho IA (Issue `#7`)
+- **Fail-closed no perímetro webhook:** `authenticateWebhook` rejeita com `401` projetos sem `webhook_secret` configurado ou com HMAC-SHA256 inválido (`hmac.Equal`), `400` sem `X-GitHub-Delivery`/`X-GitHub-Event` ou com `repository.full_name` divergente, e `413` acima de `1 MiB` (`http.MaxBytesReader`). `webhookDeliveryTracker` em memória possui teto rígido (`4096` entradas, TTL `24h`, `CWE-400`).
+- **Atomicidade e anti-*phantom race* (`CWE-362`):** `ApplyWebhookEventTx` executa `SELECT ... FROM projects FOR UPDATE`, `InsertProjectEventIfNew` (retorno cedo em duplicata), mutação de tarefa (apenas `status`, `progress_c`, `updated_at`), `BumpProjectStateVersion`, remoção `member:removed` (trava *Last-Manager* + proteção `is_repo_owner` computada via `users.github_username = project_github_integrations.repo_owner`) e `InsertAuditLog` em transação única.
+- **Sanitização e validação de URLs (`CWE-74` / `CWE-79`):** `workflow_name` passa pela sanitização NFKC 5 estágios (`governance.SanitizeTitle`) e `<untrusted_git_metadata>` no prompt; `html_url` é validada no servidor (`https://github.com/<owner>/<repo>/...`, sem *userinfo*) e novamente no cliente via `safeExternalUrl` (`rel="noopener noreferrer"`). Zero HTML injetado e zero `style` inline em `<CiFailureAlerts />`.
+- **Contenção do gatilho `CI_FAILURE` → `ai-agent` (`CWE-400` / `RNF07`):** desacoplado do debouncer de 30s, com semáforo máx. 2 **não bloqueante**, dedup `(projectID, taskID)` de `10 min` reclamado sob mutex antes da goroutine, cota `governance.MaxDraftRisksPerVersion` verificada **antes** de `aiLimiter`, `task_id` estritamente *pinned* (zero fallback `tasks[0].ID`), `rootCtx` cancelado antes de `wg.Wait()` no `SIGTERM` e eventos não suportados ignorados sem poluir `audit_logs`.
+- **Anti-IDOR de eventos:** `GET /api/v1/projects/{projectID}/events?event_type=&limit=` valida allowlist fechada (`400` se inválido), aplica clamp `1..50` (padrão `20`) e bloqueia não-membros com `403`.

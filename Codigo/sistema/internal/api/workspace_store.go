@@ -40,6 +40,18 @@ type projectEventIfNewPersister interface {
 	InsertProjectEventIfNew(ctx context.Context, ev storage.ProjectEventRecord) (bool, error)
 }
 
+type projectEventFilterReader interface {
+	ListProjectEventsByType(ctx context.Context, q storage.ProjectEventQuery) ([]storage.ProjectEventRecord, error)
+}
+
+type prTaskLookup interface {
+	LookupPRTaskID(ctx context.Context, projectID string, prNumber int) (string, error)
+}
+
+type webhookTxPersister interface {
+	ApplyWebhookEventTx(ctx context.Context, in storage.WebhookTxInput) (storage.WebhookTxResult, error)
+}
+
 type simulationQueuePersister interface {
 	EnqueueSimulationJob(ctx context.Context, in storage.EnqueueJobInput) (storage.SimulationJobRecord, bool, error)
 	GetSimulationJob(ctx context.Context, projectID, jobID string) (storage.SimulationJobRecord, error)
