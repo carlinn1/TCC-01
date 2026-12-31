@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -74,24 +75,16 @@ func TestAutoSyncStateMachineEscalationAndIdle(t *testing.T) {
 	}
 
 	// BDD-03: unchanged cycles step 30s -> 5m -> 10m
-	sc.RecordSuccess(pid, false, "fp-1", map[string]string{"issues": `"e1"`}, "repo-a")
-	if got := sc.Status(pid).IntervalSeconds; got != 300 {
-		t.Fatalf("expected 300s after 1st unchanged, got %d", got)
-	}
-	sc.RecordSuccess(pid, false, "fp-1", map[string]string{"issues": `"e1"`}, "repo-a")
-	if got := sc.Status(pid).IntervalSeconds; got != 600 {
-		t.Fatalf("expected 600s after 2nd unchanged, got %d", got)
-	}
-	sc.RecordSuccess(pid, false, "fp-1", map[string]string{"issues": `"e1"`}, "repo-a")
-	if got := sc.Status(pid).IntervalSeconds; got != 600 {
-		t.Fatalf("expected cap at 600s, got %d", got)
-	}
+	sc.RecordSuccess(pid, autoSyncSuccessInput{changed: false, fingerprint: "fp-1", etags: map[string]string{"issues": `"e1"`}, repoKey: "repo-a"})
+	assertSyncInterval(t, syncIntervalCheck{sc: sc, pid: pid, want: 300})
+	sc.RecordSuccess(pid, autoSyncSuccessInput{changed: false, fingerprint: "fp-1", etags: map[string]string{"issues": `"e1"`}, repoKey: "repo-a"})
+	assertSyncInterval(t, syncIntervalCheck{sc: sc, pid: pid, want: 600})
+	sc.RecordSuccess(pid, autoSyncSuccessInput{changed: false, fingerprint: "fp-1", etags: map[string]string{"issues": `"e1"`}, repoKey: "repo-a"})
+	assertSyncInterval(t, syncIntervalCheck{sc: sc, pid: pid, want: 600})
 
 	// BDD-04: detected change resets to 30s
-	sc.RecordSuccess(pid, true, "fp-2", map[string]string{"issues": `"e2"`}, "repo-a")
-	if got := sc.Status(pid).IntervalSeconds; got != 30 {
-		t.Fatalf("expected reset to 30s on change, got %d", got)
-	}
+	sc.RecordSuccess(pid, autoSyncSuccessInput{changed: true, fingerprint: "fp-2", etags: map[string]string{"issues": `"e2"`}, repoKey: "repo-a"})
+	assertSyncInterval(t, syncIntervalCheck{sc: sc, pid: pid, want: 30})
 
 	// 30m without real access returns to IDLE
 	clk.Advance(31 * time.Minute)
@@ -143,7 +136,7 @@ func TestAutoSyncRepoChangeClearsETags(t *testing.T) {
 	sc := newAutoSyncScheduler(testAutoSyncConfig(clk))
 	pid := "proj-etag"
 	sc.Touch(pid)
-	sc.RecordSuccess(pid, true, "fp-1", map[string]string{"issues": `"v1"`}, "owner/repo-a")
+	sc.RecordSuccess(pid, autoSyncSuccessInput{changed: true, fingerprint: "fp-1", etags: map[string]string{"issues": `"v1"`}, repoKey: "owner/repo-a"})
 	if got := sc.GetETag(pid, "owner/repo-a", "issues"); got != `"v1"` {
 		t.Fatalf("expected cached etag, got %q", got)
 	}
@@ -169,38 +162,34 @@ func TestAutoSyncGlobalSemaphoreAndInFlightGuard(t *testing.T) {
 	sc.Finish("same")
 
 	// BDD-07: MaxConcurrent=4 caps 8 simultaneous syncs
-	var active atomic.Int32
-	var maxSeen atomic.Int32
-	var wg sync.WaitGroup
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	assertMaxConcurrentCap(t, sc, 4)
+}
 
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			if !sc.AcquireSlot(ctx) {
-				return
-			}
-			defer sc.ReleaseSlot()
-			cur := active.Add(1)
-			for {
-				prev := maxSeen.Load()
-				if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
-					break
-				}
-			}
-			time.Sleep(15 * time.Millisecond)
-			active.Add(-1)
-		}(i)
-	}
-	wg.Wait()
-	if maxSeen.Load() > 4 {
-		t.Fatalf("expected max concurrency <= 4, saw %d", maxSeen.Load())
-	}
+type syncIntervalCheck struct {
+	sc   *autoSyncScheduler
+	pid  string
+	want int
+}
 
-	// AcquireSlot respects ctx cancellation (SIGTERM safety)
-	for i := 0; i < 4; i++ {
+func assertSyncInterval(t *testing.T, chk syncIntervalCheck) {
+	t.Helper()
+	if got := chk.sc.Status(chk.pid).IntervalSeconds; got != chk.want {
+		t.Fatalf("expected interval %ds, got %d", chk.want, got)
+	}
+}
+
+func recordMaxAtomic(maxSeen *atomic.Int32, cur int32) {
+	for {
+		prev := maxSeen.Load()
+		if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+			return
+		}
+	}
+}
+
+func assertAcquireRespectsCancel(t *testing.T, sc *autoSyncScheduler) {
+	t.Helper()
+	for range 4 {
 		if !sc.AcquireSlot(context.Background()) {
 			t.Fatal("expected to fill semaphore")
 		}
@@ -212,23 +201,102 @@ func TestAutoSyncGlobalSemaphoreAndInFlightGuard(t *testing.T) {
 	}
 }
 
-func TestAutoSyncHTTPHandlersRBACAndETag304(t *testing.T) {
-	var hits atomic.Int32
-	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/org/repo/issues" {
-			hits.Add(1)
-			if r.Header.Get("If-None-Match") == `"etag-1"` {
-				w.WriteHeader(http.StatusNotModified)
+func assertMaxConcurrentCap(t *testing.T, sc *autoSyncScheduler, wantMax int32) {
+	t.Helper()
+	var active atomic.Int32
+	var maxSeen atomic.Int32
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !sc.AcquireSlot(ctx) {
 				return
 			}
-			w.Header().Set("ETag", `"etag-1"`)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[{"number":1,"title":"Issue one","state":"open"}]`))
+			defer sc.ReleaseSlot()
+			recordMaxAtomic(&maxSeen, active.Add(1))
+			time.Sleep(15 * time.Millisecond)
+			active.Add(-1)
+		}()
+	}
+	wg.Wait()
+	if maxSeen.Load() > wantMax {
+		t.Fatalf("expected max concurrency <= %d, saw %d", wantMax, maxSeen.Load())
+	}
+	assertAcquireRespectsCancel(t, sc)
+}
+
+type authHTTPReq struct {
+	method string
+	path   string
+	tok    string
+}
+
+func sendAuthReq(srv *Server, in authHTTPReq) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(in.method, in.path, nil)
+	req.Header.Set("Authorization", "Bearer "+in.tok)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+type syncCooldownCheck struct {
+	srv    *Server
+	clk    *fakeClock
+	pid    string
+	mgrTok string
+}
+
+func assertManualSyncCooldownAnd304(t *testing.T, chk syncCooldownCheck) {
+	t.Helper()
+	path := "/api/v1/projects/" + chk.pid + "/github/sync"
+	rec := sendAuthReq(chk.srv, authHTTPReq{http.MethodPost, path, chk.mgrTok})
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 during cooldown, got %d", rec.Code)
+	}
+	var coolBody map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &coolBody)
+	if _, ok := coolBody["retry_after_seconds"]; !ok {
+		t.Fatalf("expected retry_after_seconds in 429 body: %v", coolBody)
+	}
+	chk.clk.Advance(11 * time.Second)
+	if r := sendAuthReq(chk.srv, authHTTPReq{http.MethodPost, path, chk.mgrTok}); r.Code != http.StatusOK {
+		t.Fatalf("expected 200 on conditional 304 sync, got %d: %s", r.Code, r.Body.String())
+	}
+	chk.clk.Advance(11 * time.Second)
+	if !chk.srv.autoSync.TryStart(chk.pid) {
+		t.Fatal("expected TryStart to mark inFlight")
+	}
+	r := sendAuthReq(chk.srv, authHTTPReq{http.MethodPost, path, chk.mgrTok})
+	chk.srv.autoSync.Finish(chk.pid)
+	if r.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 when inFlight, got %d: %s", r.Code, r.Body.String())
+	}
+}
+
+func newETagIssuesServer(hits *atomic.Int32) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/org/repo/issues" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
 			return
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`[]`))
+		hits.Add(1)
+		if r.Header.Get("If-None-Match") == `"etag-1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"etag-1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"number":1,"title":"Issue one","state":"open"}]`))
 	}))
+}
+
+func TestAutoSyncHTTPHandlersRBACAndETag304(t *testing.T) {
+	var hits atomic.Int32
+	ghSrv := newETagIssuesServer(&hits)
 	defer ghSrv.Close()
 
 	store := NewStore()
@@ -253,11 +321,7 @@ func TestAutoSyncHTTPHandlersRBACAndETag304(t *testing.T) {
 	devTok, _ := verifier.SignHS256(auth.Claims{Sub: "dev", Role: auth.RoleDeveloper, Exp: time.Now().Add(time.Hour).Unix()})
 
 	// BDD-01: GET sync-status does not touch lastAccessAt or call GitHub
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+pid+"/github/sync-status?background=1", nil)
-	req.Header.Set("Authorization", "Bearer "+devTok)
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
+	if rec := sendAuthReq(srv, authHTTPReq{http.MethodGet, "/api/v1/projects/" + pid + "/github/sync-status?background=1", devTok}); rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on sync-status, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if srv.autoSync.Status(pid).LastAccessAt != nil || hits.Load() != 0 {
@@ -265,61 +329,112 @@ func TestAutoSyncHTTPHandlersRBACAndETag304(t *testing.T) {
 	}
 
 	// BDD-08: DEVELOPER blocked from manual sync
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/github/sync", nil)
-	req.Header.Set("Authorization", "Bearer "+devTok)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
+	if rec := sendAuthReq(srv, authHTTPReq{http.MethodPost, "/api/v1/projects/" + pid + "/github/sync", devTok}); rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for DEVELOPER manual sync, got %d", rec.Code)
 	}
 
 	// MANAGER manual sync succeeds and caches ETag
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/github/sync", nil)
-	req.Header.Set("Authorization", "Bearer "+mgrTok)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
+	if rec := sendAuthReq(srv, authHTTPReq{http.MethodPost, "/api/v1/projects/" + pid + "/github/sync", mgrTok}); rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for MANAGER manual sync, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Manual cooldown (10s) returns 429 with retry_after_seconds
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/github/sync", nil)
-	req.Header.Set("Authorization", "Bearer "+mgrTok)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 during cooldown, got %d", rec.Code)
-	}
-	var coolBody map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &coolBody)
-	if _, ok := coolBody["retry_after_seconds"]; !ok {
-		t.Fatalf("expected retry_after_seconds in 429 body: %v", coolBody)
-	}
-
-	// After cooldown, GitHub returns 304 Not Modified and previous task fingerprint is preserved
-	clk.Advance(11 * time.Second)
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/github/sync", nil)
-	req.Header.Set("Authorization", "Bearer "+mgrTok)
-	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on conditional 304 sync, got %d: %s", rec.Code, rec.Body.String())
-	}
+	// Manual cooldown, conditional 304, and 202 inFlight
+	assertManualSyncCooldownAnd304(t, syncCooldownCheck{srv: srv, clk: clk, pid: pid, mgrTok: mgrTok})
 	if len(store.tasks[pid]) != 1 {
 		t.Fatalf("expected existing task kept on 304, got %d", len(store.tasks[pid]))
 	}
+}
 
-	// 202 Accepted when auto-sync is already inFlight
-	clk.Advance(11 * time.Second)
-	if !srv.autoSync.TryStart(pid) {
-		t.Fatal("expected TryStart to mark inFlight")
+func TestReconnectClearsPausedAuthAndManualSyncResetsError(t *testing.T) {
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer ghSrv.Close()
+
+	store, users := NewStore(), NewMemoryUserStore()
+	verifier, _ := auth.NewVerifier("0123456789abcdef0123456789abcdef")
+	srv := NewServerWithUsers(store, users, verifier)
+	clk := newFakeClock()
+	srv.autoSync = newAutoSyncScheduler(testAutoSyncConfig(clk))
+	srv.ghSyncer, _ = githubsync.NewClient(ghSrv.URL, 5*time.Second)
+
+	pid := "22222222-2222-4222-8222-222222222222"
+	store.projects[pid] = domain.Project{ID: pid, Name: "Reconnect", StateVersion: 1, BaselineVersion: 1}
+	oldEnc, _ := srv.sealer.Encrypt("ghp_old")
+	newEnc, _ := srv.sealer.Encrypt("ghp_new")
+	store.github[pid] = storedGitHubIntegration{RepoOwner: "org", RepoName: "repo", AccessTokenEnc: oldEnc, SyncStatus: "SYNCED"}
+	_ = users.UpsertProjectMember(context.Background(), storage.ProjectMember{ProjectID: pid, UserID: "mgr", Role: auth.RoleManager}, "mgr")
+	mgrTok, _ := verifier.SignHS256(auth.Claims{Sub: "mgr", Role: auth.RoleManager, Exp: time.Now().Add(time.Hour).Unix()})
+
+	authErr := &githubsync.HTTPError{StatusCode: http.StatusUnauthorized}
+	for range 3 {
+		srv.autoSync.RecordError(pid, authErr)
 	}
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/github/sync", nil)
+	if st := srv.autoSync.Status(pid); st.Mode != autoSyncPausedAuth {
+		t.Fatalf("expected PAUSED_AUTH after 3x 401, got %+v", st)
+	}
+
+	srv.updateProjectFallbackToken(context.Background(), pid, ownerTokenRefresh{userID: "mgr", ghLogin: "org", tokenEnc: newEnc})
+	if st := srv.autoSync.Status(pid); st.Mode != autoSyncIdle || st.LastError != "" {
+		t.Fatalf("expected reconnect to clear PAUSED_AUTH and last_error, got %+v", st)
+	}
+
+	for range 3 {
+		srv.autoSync.RecordError(pid, authErr)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/github/sync", nil)
 	req.Header.Set("Authorization", "Bearer "+mgrTok)
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	srv.autoSync.Finish(pid)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 when inFlight, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected manual sync 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if st := srv.autoSync.Status(pid); st.Mode != autoSyncActive || st.LastError != "" {
+		t.Fatalf("expected manual sync success to clear PAUSED_AUTH and last_error, got %+v", st)
+	}
+}
+
+func TestSyncGitHubAllDecryptErrorFailClosed(t *testing.T) {
+	var hits atomic.Int32
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ghSrv.Close()
+
+	store, users := NewStore(), NewMemoryUserStore()
+	verifier, _ := auth.NewVerifier("0123456789abcdef0123456789abcdef")
+	srv := NewServerWithUsers(store, users, verifier)
+	clk := newFakeClock()
+	srv.autoSync = newAutoSyncScheduler(testAutoSyncConfig(clk))
+	srv.ghSyncer, _ = githubsync.NewClient(ghSrv.URL, 5*time.Second)
+
+	pid := "33333333-3333-4333-8333-333333333333"
+	store.projects[pid] = domain.Project{ID: pid, Name: "Corrupt", StateVersion: 1, BaselineVersion: 1}
+	store.github[pid] = storedGitHubIntegration{RepoOwner: "org", RepoName: "repo", AccessTokenEnc: "corrupted-secret-ciphertext", SyncStatus: "SYNCED"}
+	_ = users.UpsertProjectMember(context.Background(), storage.ProjectMember{ProjectID: pid, UserID: "mgr", Role: auth.RoleManager}, "mgr")
+	mgrTok, _ := verifier.SignHS256(auth.Claims{Sub: "mgr", Role: auth.RoleManager, Exp: time.Now().Add(time.Hour).Unix()})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+pid+"/github/sync", nil)
+	req.Header.Set("Authorization", "Bearer "+mgrTok)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on decrypt error, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP calls to GitHub when decrypt fails, got %d", hits.Load())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Reconecte o GitHub") || !strings.Contains(body, "SECRETS_ENCRYPTION_KEY") {
+		t.Fatalf("expected clear PT-BR guidance in error message, got %s", body)
+	}
+	if strings.Contains(body, "corrupted-secret-ciphertext") {
+		t.Fatalf("ciphertext leaked in HTTP error: %s", body)
+	}
+	st := srv.autoSync.Status(pid)
+	if !strings.Contains(st.LastError, "SECRETS_ENCRYPTION_KEY") || strings.Contains(st.LastError, "corrupted-secret-ciphertext") {
+		t.Fatalf("unexpected last_error: %+v", st)
 	}
 }

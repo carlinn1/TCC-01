@@ -260,12 +260,12 @@ type syncFinishInput struct {
 }
 
 func (s *Server) syncGitHubAll(ctx context.Context, sc syncProjectCtx) (githubSyncSummary, error) {
-	token, _ := s.sealer.Decrypt(sc.cfg.AccessTokenEnc)
-	repoKey := sc.cfg.RepoOwner + "/" + sc.cfg.RepoName
-	ghParams := githubsync.FetchParams{
-		ProjectID: sc.projectID, Repo: githubsync.RepoRef{Owner: sc.cfg.RepoOwner, Name: sc.cfg.RepoName},
-		Token: token, CRev: s.resolveProjectCRev(ctx, sc.projectID),
+	token, err := s.decryptIntegrationToken(sc.cfg.AccessTokenEnc)
+	if err != nil {
+		return githubSyncSummary{}, err
 	}
+	repoKey := sc.cfg.RepoOwner + "/" + sc.cfg.RepoName
+	ghParams := githubsync.FetchParams{ProjectID: sc.projectID, Repo: githubsync.RepoRef{Owner: sc.cfg.RepoOwner, Name: sc.cfg.RepoName}, Token: token, CRev: s.resolveProjectCRev(ctx, sc.projectID)}
 	prevETag := ""
 	if s.autoSync != nil {
 		prevETag = s.autoSync.GetETag(sc.projectID, repoKey, "issues")
@@ -291,7 +291,7 @@ func (s *Server) finishNotModifiedSync(ctx context.Context, in syncFinishInput) 
 		return sum, err
 	}
 	if s.autoSync != nil {
-		s.autoSync.RecordSuccess(in.ghParams.ProjectID, false, s.autoSync.LastFingerprint(in.ghParams.ProjectID), map[string]string{"issues": in.newETag}, in.repoKey)
+		s.autoSync.RecordSuccess(in.ghParams.ProjectID, autoSyncSuccessInput{changed: false, fingerprint: s.autoSync.LastFingerprint(in.ghParams.ProjectID), etags: map[string]string{"issues": in.newETag}, repoKey: in.repoKey})
 	}
 	return sum, nil
 }
@@ -306,7 +306,7 @@ func (s *Server) finishModifiedSync(ctx context.Context, in syncFinishInput) (gi
 	}
 	if s.autoSync != nil {
 		fp := computeTasksFingerprint(in.tasks)
-		s.autoSync.RecordSuccess(in.sc.projectID, fp != s.autoSync.LastFingerprint(in.sc.projectID), fp, map[string]string{"issues": in.newETag}, in.repoKey)
+		s.autoSync.RecordSuccess(in.sc.projectID, autoSyncSuccessInput{changed: fp != s.autoSync.LastFingerprint(in.sc.projectID), fingerprint: fp, etags: map[string]string{"issues": in.newETag}, repoKey: in.repoKey})
 	}
 	var rawCollabs []githubCollaboratorAPIItem
 	path := "/repos/" + in.sc.cfg.RepoOwner + "/" + in.sc.cfg.RepoName + "/collaborators?per_page=100"

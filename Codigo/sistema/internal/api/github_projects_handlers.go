@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/carlinn1/tcc-sistema/internal/auth"
@@ -190,7 +191,12 @@ type resolveCredsInput struct {
 
 func (s *Server) resolveBoardListCreds(ctx context.Context, in resolveCredsInput) (boardListCreds, bool) {
 	_, personalTok, _ := s.userGitHubToken(ctx, in.userID)
-	fallbackTok, _ := s.sealer.Decrypt(in.cfg.AccessTokenEnc)
+	fallbackTok := ""
+	if strings.TrimSpace(in.cfg.AccessTokenEnc) != "" {
+		if dec, decErr := s.sealer.Decrypt(in.cfg.AccessTokenEnc); decErr == nil {
+			fallbackTok = dec
+		}
+	}
 	c := boardListCreds{
 		projectID: in.projectID, userID: in.userID, cfg: in.cfg,
 		personalTok: personalTok, fallbackTok: fallbackTok,

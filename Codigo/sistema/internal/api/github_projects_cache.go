@@ -218,6 +218,9 @@ func (s *Server) updateProjectFallbackToken(ctx context.Context, pid string, ref
 	if s.boards != nil {
 		s.boards.Invalidate(pid)
 	}
+	if s.autoSync != nil {
+		s.autoSync.ResetForConfigChange(pid)
+	}
 }
 
 // refreshOwnerIntegrationTokens updates fallback tokens on active projects owned by ghLogin where userID is MANAGER.
